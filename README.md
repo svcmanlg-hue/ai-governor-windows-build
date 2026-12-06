@@ -60,7 +60,7 @@
 ## 빌드
 
 ```bash
-gradle assembleDebug          # 또는 ./gradlew assembleDebug (wrapper 없음, CI는 setup-gradle 사용)
+./gradlew assembleDebug
 # 산출물: app/build/outputs/apk/debug/app-debug.apk
 ```
 
