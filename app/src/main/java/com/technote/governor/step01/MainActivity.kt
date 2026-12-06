@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var stopped = false
+    private var onDeviceRecognizer = false
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -324,15 +325,33 @@ class MainActivity : AppCompatActivity() {
     private fun ensureRecognizer(): SpeechRecognizer? {
         var engine = recognizer
         if (engine == null) {
-            engine = try {
-                SpeechRecognizer.createSpeechRecognizer(this)
-            } catch (e: Exception) {
-                null
-            }
+            engine = createRecognizer()
             engine?.setRecognitionListener(recognitionListener)
             recognizer = engine
         }
         return engine
+    }
+
+    /**
+     * On Android 12+ try the fully on-device recognizer first (no network, no cloud),
+     * and fall back to the default recognizer when the device has no offline model.
+     */
+    private fun createRecognizer(): SpeechRecognizer? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val onDevice = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                onDeviceRecognizer = true
+                return onDevice
+            } catch (e: Exception) {
+                onDeviceRecognizer = false
+            }
+        }
+        onDeviceRecognizer = false
+        return try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun refreshStatus() {
@@ -348,8 +367,14 @@ class MainActivity : AppCompatActivity() {
             perms.append(" · BLUETOOTH_CONNECT=")
                 .append(if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) "허용" else "미허용")
         }
+        val sttMode = when {
+            onDeviceRecognizer -> "온디바이스 인식기 사용 중 (네트워크 없음)"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "기본 인식기 (오프라인 우선 요청)"
+            else -> "기본 인식기 (Android 11 이하)"
+        }
         statusText.text = buildString {
             append("STT: ").append(stt)
+            append(" / ").append(sttMode)
             append("\nTTS: ").append(tts.status)
             append("\n권한: ").append(perms)
             append("\n네트워크: 인터넷 권한 없음(오프라인 전용 빌드)")
