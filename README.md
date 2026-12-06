@@ -65,8 +65,12 @@
 # 산출물: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-CI: `.github/workflows/android-build.yml` (JDK 17, Gradle 8.7, AGP 8.5.2, Kotlin 1.9.24,
-compileSdk/targetSdk 34, minSdk 26)
+CI: 워크플로 파일 `.github/workflows/android-build.yml`은 **아직 이 저장소에 없습니다**
+(연결된 GitHub App 설치 권한에 `workflows`가 없어 push가 403으로 거부됨).
+파일 내용은 준비되어 있으므로, GitHub 연결에서 Actions/워크플로 쓰기를 허용하거나
+GitHub 웹 편집기로 해당 경로에 파일을 추가하면 다음 push부터 자동 빌드·Release 첨부가 동작합니다.
+
+빌드 환경: JDK 17, Gradle 8.7(wrapper), AGP 8.5.2, Kotlin 1.9.24, compileSdk/targetSdk 34, minSdk 26
 
 ## 실기기 미검증 항목 (UNVERIFIED)
 
