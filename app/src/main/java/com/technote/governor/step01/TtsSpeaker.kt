@@ -58,7 +58,7 @@ class TtsSpeaker(private val context: Context) : TextToSpeech.OnInitListener {
                     onStatusChanged?.invoke()
                 }
 
-                @Suppress("DEPRECATION")
+                @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) = Unit
             })
         } catch (e: Exception) {

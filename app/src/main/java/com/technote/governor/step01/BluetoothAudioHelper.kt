@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -138,13 +139,13 @@ class BluetoothAudioHelper(private val context: Context) {
             val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             devices.joinToString(" + ") { info ->
                 when (info.type) {
-                    AudioManager.DEVICE_OUT_BLUETOOTH_SCO -> "BT-SCO"
-                    AudioManager.DEVICE_OUT_BLUETOOTH_A2DP -> "BT-A2DP"
-                    AudioManager.DEVICE_OUT_BLE_HEADSET -> "BLE-헤드셋"
-                    AudioManager.DEVICE_OUT_BLE_SPEAKER -> "BLE-스피커"
-                    AudioManager.DEVICE_OUT_WIRED_HEADSET -> "유선-헤드셋"
-                    AudioManager.DEVICE_OUT_EARPIECE -> "수화부"
-                    AudioManager.DEVICE_OUT_SPEAKER -> "스피커"
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BT-SCO"
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BT-A2DP"
+                    AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE-헤드셋"
+                    AudioDeviceInfo.TYPE_BLE_SPEAKER -> "BLE-스피커"
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET -> "유선-헤드셋"
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "수화부"
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "스피커"
                     else -> info.productName?.toString()?.takeIf { it.isNotBlank() } ?: "기타(${info.type})"
                 }
             }
