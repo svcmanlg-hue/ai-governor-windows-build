@@ -13,7 +13,15 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Offline-first: no INTERNET permission is requested on purpose. -->
+    <!-- Offline-first: no INTERNET permission is requested on purpose.
+         v0.3: the Korean OCR model is bundled inside the APK
+         (com.google.mlkit:text-recognition-korean:16.0.1 ships
+         assets/mlkit-google-ocr-models/.../Kore_ctc/*), so nothing needs the
+         network. This node removes INTERNET even if a transitive library would
+         try to merge it in; the merged manifest is checked after every build. -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
 
     <!-- v0.2: discover every launchable app installed on this phone. Financial
          apps found through this permission are removed from the index in code. -->
@@ -23,6 +31,9 @@
 
     <uses-feature
         android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
         android:required="false" />
 
     <!-- Android 11+ package visibility: exactly what the Governor needs. -->
@@ -48,6 +59,16 @@
         </intent>
         <intent>
             <action android:name="android.media.action.STILL_IMAGE_CAMERA" />
+        </intent>
+        <!-- v0.3: camera intent for "사진 글자 읽기" (no CAMERA permission needed:
+             the photo is taken by the device's own camera app). -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <category android:name="android.intent.category.OPENABLE" />
+            <data android:mimeType="image/*" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -123,6 +144,17 @@
         <uses-library
             android:name="org.apache.http.legacy"
             android:required="false" />
+
+        <!-- v0.3: hands the camera a real file URI and shares the JSON backup. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

@@ -6,6 +6,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -13,29 +19,49 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
- * v0.2 single screen:
- *  - voice (Bluetooth mic) + text command input
+ * v0.3 single screen with four real tabs (오늘 · 작업 · 기억 · 백업) on top of the
+ * v0.2 core:
+ *  - voice (Bluetooth mic) + text command input, STOP button
  *  - one local brain: tasks / memories / today summary (assistant.db)
  *  - one app launcher: every installed non-financial app, discovered live
- *  - every result goes to Screen + Text + Korean TTS at the same time
- *  - a real STOP that cancels STT, TTS and Bluetooth SCO
+ *  - screen + text + Korean TTS at the same time
  *  - SHA-256 evidence log for every command and decision
+ *
+ * v0.3 adds:
+ *  - offline photo/camera Korean OCR (ML Kit bundled model, no INTERNET permission)
+ *    with 1-tap "기억에 저장"
+ *  - 1-tap 완료 task list, searchable memory list with copy/delete
+ *  - whole backup to one JSON file + SHA-256 verification + share/save
  */
 class MainActivity : AppCompatActivity() {
 
+    // ------------------------------------------------------------------- views
     private lateinit var statusText: TextView
     private lateinit var appCountText: TextView
-    private lateinit var audioText: TextView
     private lateinit var commandInput: EditText
     private lateinit var sendButton: Button
     private lateinit var micButton: Button
@@ -43,20 +69,59 @@ class MainActivity : AppCompatActivity() {
     private lateinit var resultTitle: TextView
     private lateinit var resultText: TextView
     private lateinit var allowlistText: TextView
+
+    private lateinit var tabTodayButton: Button
+    private lateinit var tabWorkButton: Button
+    private lateinit var tabMemoryButton: Button
+    private lateinit var tabBackupButton: Button
+
+    private lateinit var sectionToday: View
+    private lateinit var sectionWork: View
+    private lateinit var sectionMemory: View
+    private lateinit var sectionBackup: View
+
+    private lateinit var todaySummaryText: TextView
+    private lateinit var ocrImage: ImageView
+    private lateinit var ocrText: TextView
+    private lateinit var saveOcrMemoryButton: Button
+
+    private lateinit var newTaskInput: EditText
+    private lateinit var workSummaryText: TextView
+    private lateinit var tasksContainer: LinearLayout
+
+    private lateinit var memorySearchInput: EditText
+    private lateinit var memorySummaryText: TextView
+    private lateinit var memoriesContainer: LinearLayout
+    private lateinit var newMemoryInput: EditText
+
+    private lateinit var backupStatusText: TextView
     private lateinit var logText: TextView
 
+    // ----------------------------------------------------------------- objects
     private lateinit var governor: GovernorEngine
     private lateinit var appController: AppController
     private lateinit var localBrain: LocalBrain
     private lateinit var evidence: EvidenceLogger
     private lateinit var bt: BluetoothAudioHelper
     private lateinit var tts: TtsSpeaker
+    private lateinit var backupManager: BackupManager
 
+    private val ocrClient: TextRecognizer by lazy {
+        TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    }
+    private val imageExecutor = Executors.newSingleThreadExecutor()
+
+    // ------------------------------------------------------------------- state
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var stopped = false
     private var onDeviceRecognizer = false
     private var lastResultClip: String = ""
+    private var lastOcrText: String = ""
+    private var currentTab = 0
+    private var currentMemoryKeyword = ""
+    private var cameraUri: Uri? = null
+    private var pendingBackupJson: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -67,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // --------------------------------------------------------------- launchers
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             val audioOk = result[Manifest.permission.RECORD_AUDIO]
@@ -77,6 +143,43 @@ class MainActivity : AppCompatActivity() {
                 "마이크 권한이 거부되었습니다 — 화면의 텍스트 입력으로 명령하세요."
             }
             refreshStatus()
+        }
+
+    private val galleryLauncher =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri == null) {
+                resultText.text = "사진 선택을 취소했습니다."
+                return@registerForActivityResult
+            }
+            readImage(uri, "갤러리")
+        }
+
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val uri = cameraUri
+            if (!ok || uri == null) {
+                resultText.text = "카메라 촬영을 취소했습니다."
+                return@registerForActivityResult
+            }
+            readImage(uri, "카메라")
+        }
+
+    private val createBackupDocLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            val json = pendingBackupJson
+            if (uri == null || json == null) {
+                backupStatusText.append("\n\n저장 위치 선택을 취소했습니다 — 앱 폴더의 백업 파일은 그대로 있습니다.")
+                return@registerForActivityResult
+            }
+            val ok = backupManager.writeToUri(uri, json)
+            val message = if (ok) {
+                "문서 폴더에 백업 사본을 저장했습니다.\n위치: $uri"
+            } else {
+                "선택한 위치에 저장하지 못했습니다 — 앱 폴더의 백업 파일과 공유 버튼을 사용하세요."
+            }
+            backupStatusText.append("\n\n$message")
+            evidence.record("BACKUP", "백업 문서 저장", if (ok) "ALLOW" else "FAIL", "", message)
+            refreshLogs()
         }
 
     private val recognitionListener = object : RecognitionListener {
@@ -122,13 +225,13 @@ class MainActivity : AppCompatActivity() {
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 
+    // ------------------------------------------------------------------ create
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
         appCountText = findViewById(R.id.appCountText)
-        audioText = findViewById(R.id.audioText)
         commandInput = findViewById(R.id.commandInput)
         sendButton = findViewById(R.id.sendButton)
         micButton = findViewById(R.id.micButton)
@@ -136,6 +239,31 @@ class MainActivity : AppCompatActivity() {
         resultTitle = findViewById(R.id.resultTitle)
         resultText = findViewById(R.id.resultText)
         allowlistText = findViewById(R.id.allowlistText)
+
+        tabTodayButton = findViewById(R.id.tabTodayButton)
+        tabWorkButton = findViewById(R.id.tabWorkButton)
+        tabMemoryButton = findViewById(R.id.tabMemoryButton)
+        tabBackupButton = findViewById(R.id.tabBackupButton)
+        sectionToday = findViewById(R.id.sectionToday)
+        sectionWork = findViewById(R.id.sectionWork)
+        sectionMemory = findViewById(R.id.sectionMemory)
+        sectionBackup = findViewById(R.id.sectionBackup)
+
+        todaySummaryText = findViewById(R.id.todaySummaryText)
+        ocrImage = findViewById(R.id.ocrImage)
+        ocrText = findViewById(R.id.ocrText)
+        saveOcrMemoryButton = findViewById(R.id.saveOcrMemoryButton)
+
+        newTaskInput = findViewById(R.id.newTaskInput)
+        workSummaryText = findViewById(R.id.workSummaryText)
+        tasksContainer = findViewById(R.id.tasksContainer)
+
+        memorySearchInput = findViewById(R.id.memorySearchInput)
+        memorySummaryText = findViewById(R.id.memorySummaryText)
+        memoriesContainer = findViewById(R.id.memoriesContainer)
+        newMemoryInput = findViewById(R.id.newMemoryInput)
+
+        backupStatusText = findViewById(R.id.backupStatusText)
         logText = findViewById(R.id.logText)
 
         governor = GovernorEngine(this)
@@ -144,6 +272,7 @@ class MainActivity : AppCompatActivity() {
         evidence = EvidenceLogger(this)
         bt = BluetoothAudioHelper(this)
         tts = TtsSpeaker(this)
+        backupManager = BackupManager(this)
 
         bt.onStateChanged = { updateAudioText() }
         tts.onStatusChanged = { refreshStatus() }
@@ -159,8 +288,54 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.quickTaskButton).setOnClickListener { runCommand("할 일 목록", "BUTTON") }
         findViewById<Button>(R.id.quickHelpButton).setOnClickListener { runCommand("도움말", "BUTTON") }
         findViewById<Button>(R.id.copyResultButton).setOnClickListener { copyResult() }
+
+        tabTodayButton.setOnClickListener { selectTab(0) }
+        tabWorkButton.setOnClickListener { selectTab(1) }
+        tabMemoryButton.setOnClickListener { selectTab(2) }
+        tabBackupButton.setOnClickListener { selectTab(3) }
+
+        // 오늘
+        findViewById<Button>(R.id.refreshSummaryButton).setOnClickListener { refreshTodayTab() }
+        findViewById<Button>(R.id.photoGalleryButton).setOnClickListener { pickFromGallery("버튼") }
+        findViewById<Button>(R.id.photoCameraButton).setOnClickListener { takePhoto("버튼") }
+        saveOcrMemoryButton.setOnClickListener { saveOcrToMemory() }
+        findViewById<Button>(R.id.copyOcrButton).setOnClickListener { copyOcr() }
         findViewById<Button>(R.id.appListButton).setOnClickListener { showAppList() }
+        findViewById<Button>(R.id.rescanAppsButton).setOnClickListener { rescanApps() }
+
+        // 작업
+        findViewById<Button>(R.id.addTaskButton).setOnClickListener { onAddTask() }
+        newTaskInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                onAddTask(); true
+            } else {
+                false
+            }
+        }
+
+        // 기억
+        findViewById<Button>(R.id.searchMemoryButton).setOnClickListener {
+            refreshMemories(memorySearchInput.text.toString().trim())
+        }
+        findViewById<Button>(R.id.allMemoryButton).setOnClickListener {
+            memorySearchInput.setText("")
+            refreshMemories("")
+        }
+        findViewById<Button>(R.id.addMemoryButton).setOnClickListener { onAddMemory() }
+        memorySearchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                refreshMemories(memorySearchInput.text.toString().trim()); true
+            } else {
+                false
+            }
+        }
+
+        // 백업
+        findViewById<Button>(R.id.exportBackupButton).setOnClickListener { exportBackup() }
+        findViewById<Button>(R.id.shareBackupButton).setOnClickListener { shareBackup() }
+        findViewById<Button>(R.id.verifyBackupButton).setOnClickListener { verifyBackup() }
         findViewById<Button>(R.id.refreshLogButton).setOnClickListener { refreshLogs() }
+        findViewById<Button>(R.id.verifyLogButton).setOnClickListener { verifyEvidenceLog() }
         findViewById<Button>(R.id.copyLogButton).setOnClickListener { copyLogToClipboard() }
         findViewById<Button>(R.id.clearLogButton).setOnClickListener { confirmClearLog() }
 
@@ -179,6 +354,13 @@ class MainActivity : AppCompatActivity() {
         updateAudioText()
         updateMicButton()
         refreshLogs()
+        selectTab(savedInstanceState?.getInt(KEY_TAB) ?: 0)
+        updateBackupStatusFromDisk()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(KEY_TAB, currentTab)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -210,6 +392,12 @@ class MainActivity : AppCompatActivity() {
             // recognizer already destroyed
         }
         recognizer = null
+        try {
+            ocrClient.close()
+        } catch (e: Exception) {
+            // OCR client already closed
+        }
+        imageExecutor.shutdown()
         tts.shutdown()
         bt.stopSco()
         bt.stopReceiver()
@@ -219,7 +407,7 @@ class MainActivity : AppCompatActivity() {
     private fun onSend() {
         val text = commandInput.text.toString().trim()
         if (text.isEmpty()) {
-            resultText.text = "명령이 비어 있습니다. 예: \"유튜브 켜줘\", \"할 일 추가 우유 사기\", \"오늘 요약\""
+            resultText.text = "명령이 비어 있습니다. 예: \"사진 읽기\", \"유튜브 켜줘\", \"할 일 추가 우유 사기\", \"오늘 요약\""
             return
         }
         runCommand(text, "TEXT")
@@ -264,7 +452,7 @@ class MainActivity : AppCompatActivity() {
         listening = true
         updateMicButton()
         resultTitle.text = "음성 입력 대기 중"
-        resultText.text = "블루투스 헤드셋 마이크 · 오프라인 인식 우선\n예: \"유튜브 켜줘\", \"할 일 목록\", \"오늘 요약\""
+        resultText.text = "블루투스 헤드셋 마이크 · 오프라인 인식 우선\n예: \"사진 읽기\", \"유튜브 켜줘\", \"할 일 목록\", \"오늘 요약\""
         try {
             engine.startListening(intent)
         } catch (e: Exception) {
@@ -281,11 +469,45 @@ class MainActivity : AppCompatActivity() {
         if (command.isEmpty()) return
         stopped = false
 
+        // 0) v0.3 field commands: photo OCR and backup.
+        val field = FieldCommandParser.parse(command)
+        if (field != null) {
+            when (field) {
+                is FieldAction.Photo -> {
+                    evidence.record(
+                        "OCR", command, "ALLOW", "",
+                        "명령으로 사진 글자 읽기 요청 (${field.source}) / source=$source"
+                    )
+                    refreshLogs()
+                    selectTab(0)
+                    when (field.source) {
+                        PhotoSource.GALLERY -> pickFromGallery("명령")
+                        PhotoSource.CAMERA -> takePhoto("명령")
+                        PhotoSource.ASK -> askPhotoSource()
+                    }
+                }
+
+                FieldAction.Backup -> {
+                    evidence.record("BACKUP", command, "ALLOW", "", "명령으로 전체 백업 요청 / source=$source")
+                    refreshLogs()
+                    selectTab(3)
+                    exportBackup()
+                }
+            }
+            return
+        }
+
         // 1) Local assistant (tasks / memories / summary) — never launches anything.
         val brain = localBrain.handle(command, evidence.recent(5))
         if (brain != null) {
             evidence.record(stageOf(brain.kind), command, "ALLOW", brain.kind, "로컬 처리: ${brain.headline} / source=$source")
             present(brain.headline, brain.body, brain.spoken)
+            when (brain.kind.substringBefore('_')) {
+                "TASK" -> selectTab(1)
+                "MEMORY" -> selectTab(2)
+                "TODAY" -> selectTab(0)
+                else -> Unit
+            }
             refreshLogs()
             refreshCounters()
             return
@@ -362,8 +584,7 @@ class MainActivity : AppCompatActivity() {
             resultText.text = "복사할 결과가 없습니다."
             return
         }
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("local-ai-result", lastResultClip))
+        copyToClipboard("local-ai-result", lastResultClip)
         resultTitle.text = "결과 복사됨"
         resultText.text = lastResultClip
     }
@@ -386,7 +607,663 @@ class MainActivity : AppCompatActivity() {
         refreshLogs()
     }
 
+    // ------------------------------------------------------------------- tabs
+    private fun selectTab(index: Int) {
+        currentTab = index.coerceIn(0, 3)
+        val sections = listOf(sectionToday, sectionWork, sectionMemory, sectionBackup)
+        val buttons = listOf(tabTodayButton, tabWorkButton, tabMemoryButton, tabBackupButton)
+        sections.forEachIndexed { i, view ->
+            view.visibility = if (i == currentTab) View.VISIBLE else View.GONE
+        }
+        buttons.forEachIndexed { i, button ->
+            val selected = i == currentTab
+            button.backgroundTintList =
+                ColorStateList.valueOf(Color.parseColor(if (selected) "#1B5E20" else "#DDDDDD"))
+            button.setTextColor(if (selected) Color.WHITE else Color.parseColor("#1A1A1A"))
+        }
+        when (currentTab) {
+            0 -> refreshTodayTab()
+            1 -> refreshTasks()
+            2 -> refreshMemories(currentMemoryKeyword)
+            3 -> refreshLogs()
+        }
+    }
+
+    private fun refreshTodayTab() {
+        todaySummaryText.text = localBrain.todaySummary(evidence.recent(5)).body
+        refreshCounters()
+    }
+
+    // ------------------------------------------------------------------ OCR
+    private fun askPhotoSource() {
+        val items = arrayOf("갤러리에서 사진 고르기", "카메라로 지금 찍기")
+        AlertDialog.Builder(this)
+            .setTitle("사진 글자 읽기")
+            .setItems(items) { _, which ->
+                if (which == 0) pickFromGallery("선택창") else takePhoto("선택창")
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun pickFromGallery(source: String) {
+        try {
+            galleryLauncher.launch("image/*")
+            evidence.record("OCR", "갤러리 열기", "ALLOW", "", "사진 선택 화면 요청 / source=$source")
+            refreshLogs()
+        } catch (e: Exception) {
+            present(
+                "갤러리를 열지 못했습니다",
+                "사진 선택 화면을 열 수 없습니다: ${e.javaClass.simpleName}\n\n다른 갤러리 앱을 설치했는지 확인해 주세요.",
+                "갤러리를 열지 못했습니다."
+            )
+        }
+    }
+
+    private fun takePhoto(source: String) {
+        val dir = File(cacheDir, "ocr").apply { mkdirs() }
+        val file = File(dir, "ocr_${System.currentTimeMillis()}.jpg")
+        val uri = try {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        } catch (e: Exception) {
+            null
+        }
+        if (uri == null) {
+            present("카메라를 열지 못했습니다", "사진 파일 위치를 만들지 못했습니다.", "카메라를 열지 못했습니다.")
+            return
+        }
+        cameraUri = uri
+        try {
+            takePictureLauncher.launch(uri)
+            evidence.record("OCR", "카메라 열기", "ALLOW", "", "사진 촬영 화면 요청 / source=$source")
+            refreshLogs()
+        } catch (e: Exception) {
+            present(
+                "카메라를 열지 못했습니다",
+                "이 기기에서 카메라 앱을 찾지 못했습니다: ${e.javaClass.simpleName}\n\n갤러리에 저장된 사진으로 시도해 보세요.",
+                "카메라 앱을 찾지 못했습니다."
+            )
+        }
+    }
+
+    private fun readImage(uri: Uri, sourceLabel: String) {
+        resultTitle.text = "사진 글자 읽는 중"
+        resultText.text = "$sourceLabel 사진에서 글자를 읽고 있습니다. 기기 안에서만 처리하며 인터넷은 쓰지 않습니다."
+        imageExecutor.execute {
+            val bitmap = decodeBitmap(uri)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (bitmap == null) {
+                    resultTitle.text = "사진을 열지 못했습니다"
+                    resultText.text = "선택한 사진을 읽을 수 없습니다. 다른 사진으로 다시 시도해 주세요."
+                    evidence.record("OCR", "사진 열기($sourceLabel)", "FAIL", "", "비트맵 디코드 실패: $uri")
+                    refreshLogs()
+                    return@runOnUiThread
+                }
+                showOcrThumbnail(bitmap)
+                runOcr(bitmap, sourceLabel)
+            }
+        }
+    }
+
+    private fun runOcr(bitmap: Bitmap, sourceLabel: String) {
+        try {
+            ocrClient.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { result -> handleOcrText(result.text, sourceLabel) }
+                .addOnFailureListener { e -> handleOcrFailure(e) }
+        } catch (e: Exception) {
+            handleOcrFailure(e)
+        }
+    }
+
+    private fun handleOcrFailure(e: Exception) {
+        val detail = "${e.javaClass.simpleName} ${e.message ?: ""}".trim()
+        resultTitle.text = "글자 인식 실패"
+        resultText.text = "오프라인 글자 인식에 실패했습니다.\n\n원인: $detail\n\n인터넷 없이 기기 안의 모델만 사용합니다. 사진을 다시 고르거나 조명을 밝게 해 보세요."
+        ocrText.text = "인식 실패: $detail"
+        saveOcrMemoryButton.isEnabled = false
+        evidence.record("OCR", "사진 글자 읽기", "FAIL", "", detail)
+        tts.speak("글자 인식에 실패했습니다.", bt.isScoConnected() || bt.isScoAudioOn())
+        refreshLogs()
+    }
+
+    private fun handleOcrText(text: String, sourceLabel: String) {
+        val summary = OcrText.summarize(text)
+        lastOcrText = OcrText.forMemory(text)
+        saveOcrMemoryButton.isEnabled = !summary.empty && lastOcrText.isNotBlank()
+        ocrText.text = if (summary.empty) {
+            "글자를 찾지 못했습니다. 밝은 곳에서 글자를 화면 가운데에 두고 다시 찍어 주세요."
+        } else {
+            text
+        }
+        val body = if (summary.empty) {
+            "사진에서 읽을 수 있는 글자를 찾지 못했습니다.\n\n· 글자를 화면 가운데 크게 두고 다시 찍어 보세요.\n· 그림자나 반사가 있으면 피해서 찍어 보세요.\n· 갤러리의 더 선명한 사진으로 시도해 보세요."
+        } else {
+            "사진에서 읽은 글자 (${summary.lineCount}줄 · ${summary.charCount}자, $sourceLabel)\n\n$text"
+        }
+        present(
+            if (summary.empty) "글자를 찾지 못했습니다" else "사진 글자 — ${summary.lineCount}줄",
+            body,
+            summary.spoken
+        )
+        selectTab(0)
+        evidence.record(
+            "OCR",
+            "사진 글자 읽기($sourceLabel)",
+            if (summary.empty) "FAIL" else "ALLOW",
+            "",
+            "줄 ${summary.lineCount} · 자 ${summary.charCount} · text_sha256 ${BackupJson.sha256Hex(text).take(16)}"
+        )
+        refreshLogs()
+        refreshCounters()
+    }
+
+    private fun saveOcrToMemory() {
+        val text = lastOcrText
+        if (text.isBlank()) {
+            present("저장할 글자 없음", "먼저 사진에서 글자를 읽어 주세요.", "먼저 사진에서 글자를 읽어 주세요.")
+            return
+        }
+        val id = localBrain.addMemoryText(text, "사진OCR")
+        if (id == null) {
+            present("기억 저장 실패", "글자를 기억에 저장하지 못했습니다.", "기억에 저장하지 못했습니다.")
+            return
+        }
+        saveOcrMemoryButton.isEnabled = false
+        evidence.record("MEMORY", "사진 글자 기억 저장", "ALLOW", "", "memory id=$id · ${text.length}자")
+        present(
+            "기억에 저장했습니다",
+            "사진에서 읽은 글자를 assistant.db에 저장했습니다.\n\n길이: ${text.length}자\n저장된 기억: ${localBrain.memoryCount()}건\n\n찾으려면 \"기억 찾아줘 <키워드>\" 또는 기억 탭에서 검색하세요.",
+            "사진 글자를 기억에 저장했습니다."
+        )
+        refreshMemories("")
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun copyOcr() {
+        val text = ocrText.text?.toString().orEmpty()
+        if (text.isBlank()) {
+            resultText.text = "복사할 글자가 없습니다."
+            return
+        }
+        copyToClipboard("ocr-text", text)
+        resultTitle.text = "읽은 글자 복사됨"
+        resultText.text = text
+    }
+
+    private fun showOcrThumbnail(bitmap: Bitmap) {
+        try {
+            val maxHeight = 600
+            val scale = if (bitmap.height > maxHeight) maxHeight.toFloat() / bitmap.height else 1f
+            val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            val thumb = Bitmap.createScaledBitmap(bitmap, width, height, true)
+            ocrImage.setImageBitmap(thumb)
+            ocrImage.visibility = View.VISIBLE
+        } catch (e: Exception) {
+            ocrImage.visibility = View.GONE
+        }
+    }
+
+    private fun decodeBitmap(uri: Uri): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            null
+        } else {
+            var sample = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / sample > 2600) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            var bitmap = contentResolver.openInputStream(uri)
+                ?.use { BitmapFactory.decodeStream(it, null, opts) }
+            if (bitmap == null) {
+                null
+            } else {
+                val rotation = exifRotation(uri)
+                if (rotation != 0) {
+                    val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    if (rotated != bitmap) bitmap.recycle()
+                    bitmap = rotated
+                }
+                bitmap
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun exifRotation(uri: Uri): Int = try {
+        contentResolver.openInputStream(uri)?.use { input ->
+            when (ExifInterface(input).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        } ?: 0
+    } catch (e: Exception) {
+        0
+    }
+
+    // ------------------------------------------------------------------ tasks
+    private fun refreshTasks() {
+        tasksContainer.removeAllViews()
+        val pending = localBrain.pendingTasks()
+        val doneCount = localBrain.allTasks().count { it.done }
+        workSummaryText.text = "남은 할 일 ${pending.size}개 · 완료한 일 ${doneCount}개"
+        if (pending.isEmpty()) {
+            tasksContainer.addView(emptyLabel("남은 할 일이 없습니다. 위에 입력하고 '추가'를 누르면 바로 저장됩니다."))
+            return
+        }
+        pending.forEach { task ->
+            val row = layoutInflater.inflate(R.layout.item_task, tasksContainer, false)
+            row.findViewById<TextView>(R.id.taskContent).text = task.content
+            row.findViewById<TextView>(R.id.taskMeta).text = "등록 " + stamp(task.createdAt)
+            row.findViewById<Button>(R.id.taskDoneButton).setOnClickListener { onTaskDone(task) }
+            tasksContainer.addView(row)
+        }
+    }
+
+    private fun onTaskDone(task: TaskItem) {
+        val ok = localBrain.completeTaskById(task.id)
+        if (ok) {
+            evidence.record("TASK", "완료(버튼) ${task.content}", "ALLOW", "", "task id=${task.id} 완료")
+            present(
+                "완료 — ${task.content}",
+                "완료 처리했습니다.\n\n내용: ${task.content}\n완료 시각: ${stamp(System.currentTimeMillis())}\n남은 할 일: ${localBrain.pendingTaskCount()}개",
+                "완료했습니다. ${task.content.take(40)}"
+            )
+        } else {
+            present("완료 실패", "할 일을 완료 처리하지 못했습니다.", "완료 처리하지 못했습니다.")
+        }
+        refreshTasks()
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun onAddTask() {
+        val text = newTaskInput.text.toString().trim()
+        if (text.isEmpty()) {
+            resultText.text = "추가할 할 일 내용을 입력하세요."
+            return
+        }
+        val id = localBrain.addTaskText(text)
+        if (id == null) {
+            present("할 일 저장 실패", "할 일을 저장하지 못했습니다.", "할 일을 저장하지 못했습니다.")
+            return
+        }
+        newTaskInput.setText("")
+        evidence.record("TASK", "할 일 추가(버튼) $text", "ALLOW", "", "task id=$id")
+        present(
+            "할 일 추가 — $text",
+            "저장했습니다.\n\n내용: $text\n남은 할 일: ${localBrain.pendingTaskCount()}개",
+            "할 일을 추가했습니다. ${text.take(40)}"
+        )
+        refreshTasks()
+        refreshCounters()
+        refreshLogs()
+    }
+
+    // --------------------------------------------------------------- memories
+    private fun refreshMemories(keyword: String) {
+        currentMemoryKeyword = keyword
+        memoriesContainer.removeAllViews()
+        val list = if (keyword.isBlank()) {
+            localBrain.allMemories(100)
+        } else {
+            localBrain.searchMemories(keyword, 100)
+        }
+        memorySummaryText.text = if (keyword.isBlank()) {
+            "기억 ${localBrain.memoryCount()}건 중 최근 ${list.size}건"
+        } else {
+            "\"$keyword\" 검색 결과 ${list.size}건"
+        }
+        if (list.isEmpty()) {
+            memoriesContainer.addView(
+                emptyLabel(
+                    if (keyword.isBlank()) "저장된 기억이 없습니다. 위에 입력하고 '저장'을 누르세요."
+                    else "이 단어가 들어간 기억이 없습니다. '전체'를 눌러 모두 보세요."
+                )
+            )
+            return
+        }
+        list.forEach { memory ->
+            val row = layoutInflater.inflate(R.layout.item_memory, memoriesContainer, false)
+            row.findViewById<TextView>(R.id.memoryContent).text = memory.content
+            row.findViewById<TextView>(R.id.memoryMeta).text =
+                "[${memory.kind}] " + stamp(memory.createdAt)
+            row.findViewById<Button>(R.id.memoryCopyButton).setOnClickListener {
+                copyToClipboard("memory", memory.content)
+                resultTitle.text = "기억 복사됨"
+                resultText.text = memory.content
+            }
+            row.findViewById<Button>(R.id.memoryDeleteButton).setOnClickListener {
+                confirmDeleteMemory(memory)
+            }
+            memoriesContainer.addView(row)
+        }
+    }
+
+    private fun onAddMemory() {
+        val text = newMemoryInput.text.toString().trim()
+        if (text.isEmpty()) {
+            resultText.text = "저장할 내용을 입력하세요."
+            return
+        }
+        val id = localBrain.addMemoryText(text, "기억")
+        if (id == null) {
+            present("기억 저장 실패", "기억을 저장하지 못했습니다.", "기억을 저장하지 못했습니다.")
+            return
+        }
+        newMemoryInput.setText("")
+        evidence.record("MEMORY", "기억 저장(버튼) ${text.take(80)}", "ALLOW", "", "memory id=$id")
+        present(
+            "기억 저장 — ${text.take(24)}",
+            "기억을 저장했습니다.\n\n내용: $text\n저장된 기억: ${localBrain.memoryCount()}건",
+            "기억했습니다. ${text.take(40)}"
+        )
+        refreshMemories("")
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun confirmDeleteMemory(memory: MemoryItem) {
+        AlertDialog.Builder(this)
+            .setTitle("기억 삭제")
+            .setMessage("이 기억을 지울까요?\n\n${memory.content.take(200)}")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("삭제") { _, _ ->
+                val ok = localBrain.deleteMemoryById(memory.id)
+                if (ok) {
+                    evidence.record("MEMORY", "기억 삭제(버튼) ${memory.content.take(60)}", "ALLOW", "", "memory id=${memory.id} 삭제")
+                }
+                present(
+                    if (ok) "기억 삭제됨" else "삭제 실패",
+                    if (ok) "기억을 삭제했습니다.\n\n${memory.content.take(200)}\n\n남은 기억: ${localBrain.memoryCount()}건"
+                    else "기억을 삭제하지 못했습니다.",
+                    if (ok) "기억을 삭제했습니다." else "삭제하지 못했습니다."
+                )
+                refreshMemories(currentMemoryKeyword)
+                refreshCounters()
+                refreshLogs()
+            }
+            .show()
+    }
+
+    // ----------------------------------------------------------------- backup
+    private fun updateBackupStatusFromDisk() {
+        val file = backupManager.lastFile() ?: return
+        val hash = backupManager.lastHash().orEmpty()
+        val at = backupManager.lastExportedAt().orEmpty()
+        backupStatusText.text = buildString {
+            append("마지막 백업: ").append(file.name).append("\n")
+            append("만든 시각: ").append(at).append("\n")
+            append("크기: ").append(file.length() / 1024).append(" KB\n")
+            append("SHA-256: ").append(hash).append("\n")
+            append("위치: ").append(file.absolutePath)
+        }
+    }
+
+    private fun exportBackup() {
+        val result = backupManager.export(localBrain, evidence)
+        if (result == null) {
+            backupStatusText.text = "백업 파일을 만들지 못했습니다. 저장 공간을 확인해 주세요."
+            present("백업 실패", "백업 파일을 만들지 못했습니다. 저장 공간을 확인해 주세요.", "백업 파일을 만들지 못했습니다.")
+            return
+        }
+        pendingBackupJson = result.json
+        backupStatusText.text = buildString {
+            append("백업 파일 생성 완료\n")
+            append("이름: ").append(result.file.name).append("\n")
+            append("크기: ").append((result.bytes / 1024).coerceAtLeast(1)).append(" KB\n")
+            append("위치: ").append(result.file.absolutePath).append("\n")
+            append("SHA-256: ").append(result.hash).append("\n")
+            append("내용: 할 일 ").append(localBrain.allTasks().size)
+            append(" · 기억 ").append(localBrain.memoryCount())
+            append("건 · 증거 ").append(evidence.count()).append("건\n")
+            append("아래에서 저장 위치(문서 폴더)를 고르면 그곳에도 같은 파일을 씁니다.")
+        }
+        evidence.record("BACKUP", "전체 백업 내보내기", "ALLOW", "", "${result.file.name} ${result.hash}")
+        present(
+            "백업 완료",
+            "백업 파일을 만들었습니다.\n\n파일: ${result.file.name}\n크기: ${(result.bytes / 1024).coerceAtLeast(1)} KB\nSHA-256: ${result.hash}\n\n저장 위치를 고르면 문서 폴더에도 저장합니다.",
+            "백업 파일을 만들었습니다. 저장 위치를 골라 주세요."
+        )
+        refreshLogs()
+        try {
+            createBackupDocLauncher.launch(result.file.name)
+        } catch (e: Exception) {
+            backupStatusText.append("\n\n(저장 위치 선택을 열지 못했습니다. '백업 파일 공유'로 보낼 수 있습니다.)")
+        }
+    }
+
+    private fun shareBackup() {
+        val file = backupManager.lastFile() ?: backupManager.export(localBrain, evidence)?.file
+        if (file == null) {
+            present("공유할 백업 없음", "먼저 '전체 백업 내보내기'를 눌러 주세요.", "먼저 백업을 만들어 주세요.")
+            return
+        }
+        try {
+            startActivity(Intent.createChooser(backupManager.shareIntent(file), "백업 파일 보내기"))
+            evidence.record("BACKUP", "백업 파일 공유", "ALLOW", "", file.name)
+            refreshLogs()
+        } catch (e: Exception) {
+            present(
+                "공유 실패",
+                "백업 파일을 공유할 앱을 찾지 못했습니다: ${e.javaClass.simpleName}\n\n파일 위치: ${file.absolutePath}",
+                "백업 파일을 공유하지 못했습니다."
+            )
+        }
+    }
+
+    private fun verifyBackup() {
+        val (ok, _, detail) = backupManager.verifyLast()
+        backupStatusText.text = detail
+        present(
+            if (ok) "백업 검증 통과" else "백업 검증 실패",
+            detail,
+            if (ok) "백업 파일 검증을 통과했습니다." else "백업 파일 검증에 실패했습니다."
+        )
+        evidence.record(
+            "BACKUP", "백업 검증", if (ok) "ALLOW" else "FAIL", "",
+            detail.replace("\n", " | ").take(300)
+        )
+        refreshLogs()
+    }
+
+    private fun verifyEvidenceLog() {
+        val (ok, bad) = evidence.verifyAll(500)
+        val total = ok + bad
+        val detail = buildString {
+            append("증거 로그 무결성 검사\n\n")
+            append("검사한 기록: ").append(total).append("건\n")
+            append("해시 일치: ").append(ok).append("건\n")
+            append("해시 불일치: ").append(bad).append("건\n\n")
+            append("각 기록의 SHA-256을 다시 계산해 저장된 값과 비교했습니다.")
+            if (bad > 0) append("\n불일치가 있으면 기록이 만들어진 뒤 바뀌었을 수 있습니다.")
+            if (total == 0) append("\n아직 기록이 없습니다.")
+        }
+        present(
+            if (bad == 0) "증거 로그 정상 (${ok}건)" else "증거 로그 불일치 (${bad}건)",
+            detail,
+            if (bad == 0) "증거 로그 ${ok}건 모두 정상입니다." else "증거 로그에 불일치가 ${bad}건 있습니다."
+        )
+        evidence.record("EVIDENCE", "무결성 검사", if (bad == 0) "ALLOW" else "FAIL", "", "일치 $ok · 불일치 $bad")
+        refreshLogs()
+    }
+
     // -------------------------------------------------------------------- view
+    private fun refreshStatus() {
+        val stt = if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            "사용 가능 (오프라인 우선 요청)"
+        } else {
+            "이 기기에서 사용 불가"
+        }
+        val perms = StringBuilder()
+        perms.append("RECORD_AUDIO=")
+            .append(if (hasPermission(Manifest.permission.RECORD_AUDIO)) "허용" else "미허용")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.append(" · BLUETOOTH_CONNECT=")
+                .append(if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) "허용" else "미허용")
+        }
+        val sttMode = when {
+            onDeviceRecognizer -> "온디바이스 인식기 사용 중"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "기본 인식기 (오프라인 우선 요청)"
+            else -> "기본 인식기 (Android 11 이하)"
+        }
+        statusText.text = buildString {
+            append("STT: ").append(stt)
+            append(" / ").append(sttMode)
+            append("\nTTS: ").append(tts.status)
+            append("\n권한: ").append(perms)
+            append("\nOCR: 기기 내장 한국어 모델 (오프라인)")
+            append("\n네트워크: 인터넷 권한 없음 (오프라인 전용)")
+        }
+    }
+
+    private fun refreshCounters() {
+        appCountText.text = buildString {
+            append("실행 가능 앱 ").append(governor.allowedAppCount()).append("개")
+            append(" · 금융 앱 ").append(governor.blockedAppCount()).append("개 차단")
+            append("\n할 일 ").append(localBrain.pendingTaskCount()).append("개 남음")
+            append(" · 기억 ").append(localBrain.memoryCount()).append("건")
+        }
+        allowlistText.text = buildString {
+            append(governor.technologyNote())
+            append("\n앱 실행은 \"이름 + 열어/켜줘\"로 말하면 됩니다. 금융 앱은 목록에서 제외되어 절대 실행되지 않습니다.")
+        }
+    }
+
+    private fun showAppList() {
+        governor.refreshIndex()
+        val apps = governor.discoveredApps()
+        if (apps.isEmpty()) {
+            present(
+                "설치 앱 없음",
+                "실행 가능한 앱을 찾지 못했습니다.",
+                "실행 가능한 앱을 찾지 못했습니다."
+            )
+            refreshCounters()
+            return
+        }
+        val labels = apps.map { "${it.label}\n${it.packageName}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("설치 앱 ${apps.size}개 (금융 앱 제외) · 눌러서 실행")
+            .setItems(labels) { _, which ->
+                val app = apps[which]
+                val res = appController.launchApp(app)
+                evidence.record(
+                    "COMMAND", "앱 목록에서 실행 ${app.label}",
+                    if (res.ok) "ALLOW" else "FAIL", app.packageName, res.message
+                )
+                present(
+                    if (res.ok) "실행 — ${app.label}" else "실행 실패 — ${app.label}",
+                    "앱: ${app.label}\n패키지: ${app.packageName}\n결과: ${res.message}",
+                    if (res.ok) "${app.label} 실행했습니다." else "실행에 실패했습니다."
+                )
+                refreshLogs()
+            }
+            .setNeutralButton("다시 검색") { _, _ -> showAppList() }
+            .setPositiveButton("닫기", null)
+            .show()
+        refreshCounters()
+    }
+
+    private fun rescanApps() {
+        governor.refreshIndex()
+        refreshCounters()
+        present(
+            "앱 다시 검색",
+            "실행 가능 앱 ${governor.allowedAppCount()}개 · 금융 앱 ${governor.blockedAppCount()}개 차단\n\n" +
+                governor.blockedAppSummary(),
+            "앱을 다시 검색했습니다. 실행 가능 앱 ${governor.allowedAppCount()}개."
+        )
+    }
+
+    private fun updateAudioText() {
+        val audioText = findViewById<TextView>(R.id.audioText)
+        if (audioText == null) return
+        audioText.text = buildString {
+            append(bt.stateText())
+            append("\n헤드셋: ").append(bt.bondedHeadsetNames())
+        }
+    }
+
+    private fun updateMicButton() {
+        micButton.text = if (listening) "듣는 중 — 취소" else "음성 입력"
+    }
+
+    private fun refreshLogs() {
+        val records = evidence.recent(50)
+        logText.text = if (records.isEmpty()) {
+            "(기록 없음)"
+        } else {
+            records.joinToString("\n\n") { evidence.line(it) }
+        }
+    }
+
+    private fun copyLogToClipboard() {
+        val text = evidence.exportText(200)
+        copyToClipboard("governor-evidence", text)
+        resultTitle.text = "로그 복사됨"
+        resultText.text = "증거 로그 ${evidence.count()}건을 클립보드에 복사했습니다.\n파일: ${evidence.jsonlPath()}"
+    }
+
+    private fun confirmClearLog() {
+        AlertDialog.Builder(this)
+            .setTitle("증거 로그 삭제")
+            .setMessage("SQLite 기록과 evidence_log.jsonl 파일을 모두 삭제합니다. 계속할까요?")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("삭제") { _, _ ->
+                evidence.clear()
+                refreshLogs()
+                resultText.text = "증거 로그를 삭제했습니다."
+            }
+            .show()
+    }
+
+    // --------------------------------------------------------------- utilities
+    private fun emptyLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(Color.parseColor("#666666"))
+        setPadding(8, 16, 8, 16)
+    }
+
+    private fun stamp(ms: Long): String =
+        SimpleDateFormat("MM-dd HH:mm", Locale.KOREA).format(Date(ms))
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun requestPermissionsIfNeeded() {
+        val missing = mutableListOf<String>()
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        ) {
+            missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (missing.isNotEmpty()) {
+            try {
+                permissionLauncher.launch(missing.toTypedArray())
+            } catch (e: Exception) {
+                // launcher unavailable; the user can grant permissions in Settings
+            }
+        }
+    }
+
     private fun ensureRecognizer(): SpeechRecognizer? {
         var engine = recognizer
         if (engine == null) {
@@ -419,120 +1296,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshStatus() {
-        val stt = if (SpeechRecognizer.isRecognitionAvailable(this)) {
-            "사용 가능 (오프라인 우선 요청)"
-        } else {
-            "이 기기에서 사용 불가"
-        }
-        val perms = StringBuilder()
-        perms.append("RECORD_AUDIO=")
-            .append(if (hasPermission(Manifest.permission.RECORD_AUDIO)) "허용" else "미허용")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.append(" · BLUETOOTH_CONNECT=")
-                .append(if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) "허용" else "미허용")
-        }
-        val sttMode = when {
-            onDeviceRecognizer -> "온디바이스 인식기 사용 중"
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "기본 인식기 (오프라인 우선 요청)"
-            else -> "기본 인식기 (Android 11 이하)"
-        }
-        statusText.text = buildString {
-            append("STT: ").append(stt)
-            append(" / ").append(sttMode)
-            append("\nTTS: ").append(tts.status)
-            append("\n권한: ").append(perms)
-            append("\n네트워크: 인터넷 권한 없음 (오프라인 전용)")
-        }
-    }
-
-    private fun refreshCounters() {
-        appCountText.text = buildString {
-            append("실행 가능 앱 ").append(governor.allowedAppCount()).append("개")
-            append(" · 금융 앱 ").append(governor.blockedAppCount()).append("개 차단")
-            append("\n할 일 ").append(localBrain.pendingTaskCount()).append("개 남음")
-            append(" · 기억 ").append(localBrain.memoryCount()).append("건")
-        }
-        allowlistText.text = buildString {
-            append(governor.technologyNote())
-            append("\n앱 실행은 \"이름 + 열어/켜줘\"로 말하면 됩니다. 금융 앱은 목록에서 제외되어 절대 실행되지 않습니다.")
-        }
-    }
-
-    private fun showAppList() {
-        governor.refreshIndex()
-        val message = governor.appListText()
-        AlertDialog.Builder(this)
-            .setTitle("설치 앱 목록 (금융 앱 제외)")
-            .setMessage(message)
-            .setPositiveButton("닫기", null)
-            .setNeutralButton("다시 검색") { _, _ -> showAppList() }
-            .show()
-        refreshCounters()
-    }
-
-    private fun updateAudioText() {
-        audioText.text = buildString {
-            append(bt.stateText())
-            append("\n헤드셋: ").append(bt.bondedHeadsetNames())
-        }
-    }
-
-    private fun updateMicButton() {
-        micButton.text = if (listening) "듣는 중 — 취소" else "음성 입력"
-    }
-
-    private fun refreshLogs() {
-        val records = evidence.recent(50)
-        logText.text = if (records.isEmpty()) {
-            "(기록 없음)"
-        } else {
-            records.joinToString("\n\n") { evidence.line(it) }
-        }
-    }
-
-    private fun copyLogToClipboard() {
-        val text = evidence.exportText(200)
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("governor-evidence", text))
-        resultTitle.text = "로그 복사됨"
-        resultText.text = "증거 로그 ${evidence.count()}건을 클립보드에 복사했습니다.\n파일: ${evidence.jsonlPath()}"
-    }
-
-    private fun confirmClearLog() {
-        AlertDialog.Builder(this)
-            .setTitle("증거 로그 삭제")
-            .setMessage("SQLite 기록과 evidence_log.jsonl 파일을 모두 삭제합니다. 계속할까요?")
-            .setNegativeButton("취소", null)
-            .setPositiveButton("삭제") { _, _ ->
-                evidence.clear()
-                refreshLogs()
-                resultText.text = "증거 로그를 삭제했습니다."
-            }
-            .show()
-    }
-
-    // --------------------------------------------------------------- utilities
-    private fun hasPermission(permission: String): Boolean =
-        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-
-    private fun requestPermissionsIfNeeded() {
-        val missing = mutableListOf<String>()
-        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
-        ) {
-            missing.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        if (missing.isNotEmpty()) {
-            try {
-                permissionLauncher.launch(missing.toTypedArray())
-            } catch (e: Exception) {
-                // launcher unavailable; the user can grant permissions in Settings
-            }
-        }
-    }
-
     private fun errorText(code: Int): String = when (code) {
         SpeechRecognizer.ERROR_AUDIO -> "오디오 오류"
         SpeechRecognizer.ERROR_CLIENT -> "클라이언트 오류"
@@ -549,5 +1312,9 @@ class MainActivity : AppCompatActivity() {
         13 -> "언어 데이터 없음"
         14 -> "인식 지원 확인 불가"
         else -> "알 수 없는 오류($code)"
+    }
+
+    companion object {
+        private const val KEY_TAB = "selected_tab"
     }
 }

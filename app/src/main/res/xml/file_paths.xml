@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- camera captures handed to the camera app via FileProvider -->
+    <cache-path name="ocr" path="ocr/" />
+    <!-- backup files written next to the app (Android/data/<pkg>/files/TechNoteBackup) -->
+    <external-files-path name="backup" path="TechNoteBackup/" />
+    <files-path name="backup_internal" path="TechNoteBackup/" />
+</paths>

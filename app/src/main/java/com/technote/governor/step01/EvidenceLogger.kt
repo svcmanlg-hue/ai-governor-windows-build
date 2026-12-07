@@ -167,6 +167,20 @@ class EvidenceLogger(context: Context) {
         return sb.toString()
     }
 
+    /** v0.3: recompute every record hash and report how many still match. */
+    fun verifyAll(limit: Int = 500): Pair<Int, Int> {
+        var ok = 0
+        var bad = 0
+        for (r in recent(limit)) {
+            val fresh = sha256(
+                listOf(r.timestamp, r.stage, r.command, r.decision, r.targetPackage, r.result, r.device)
+                    .joinToString(SEP)
+            )
+            if (fresh == r.sha256) ok++ else bad++
+        }
+        return ok to bad
+    }
+
     fun line(r: EvidenceRecord): String {
         return "#${r.id} ${r.timestamp} [${r.decision}] ${r.stage}\n" +
             "  명령: \"${r.command}\"\n" +

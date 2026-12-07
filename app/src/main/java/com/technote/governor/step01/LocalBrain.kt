@@ -52,6 +52,57 @@ class LocalBrain(context: Context) {
         return queryMemories("created_ms >= ?", arrayOf(start.toString()), 20)
     }
 
+    /** v0.3 tab UI: every task (done and pending), newest first. */
+    fun allTasks(limit: Int = 300): List<TaskItem> = queryTasks(null, limit)
+
+    /** v0.3 tab UI / backup: every memory, newest first. */
+    fun allMemories(limit: Int = 500): List<MemoryItem> = queryMemories(null, null, limit)
+
+    /** v0.3 1-tap add from the 작업 tab (no command grammar needed). */
+    fun addTaskText(contentRaw: String): Long? {
+        val content = contentRaw.trim().trim('"', '\'').trim()
+        if (content.isEmpty()) return null
+        val values = ContentValues().apply {
+            put("content", content)
+            put("created_ms", System.currentTimeMillis())
+            put("done", 0)
+        }
+        val id = db.insert("tasks", null, values)
+        return if (id > 0) id else null
+    }
+
+    /** v0.3 1-tap 완료 button. */
+    fun completeTaskById(id: Long): Boolean {
+        val values = ContentValues().apply {
+            put("done", 1)
+            put("done_ms", System.currentTimeMillis())
+        }
+        return try {
+            db.update("tasks", values, "id = ?", arrayOf(id.toString())) > 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** v0.3 1-tap save from the OCR result / 기억 tab. */
+    fun addMemoryText(contentRaw: String, kind: String = "기억"): Long? {
+        val content = contentRaw.trim()
+        if (content.isEmpty()) return null
+        val values = ContentValues().apply {
+            put("content", content)
+            put("kind", kind.ifBlank { "기억" })
+            put("created_ms", System.currentTimeMillis())
+        }
+        val id = db.insert("memories", null, values)
+        return if (id > 0) id else null
+    }
+
+    fun deleteMemoryById(id: Long): Boolean = try {
+        db.delete("memories", "id = ?", arrayOf(id.toString())) > 0
+    } catch (e: Exception) {
+        false
+    }
+
     fun searchMemories(keyword: String, limit: Int = 15): List<MemoryItem> {
         val kw = keyword.trim()
         if (kw.isEmpty()) return recentMemories(limit)
@@ -293,15 +344,25 @@ class LocalBrain(context: Context) {
     fun help(): BrainResult {
         val body = buildString {
             append("로컬 AI 명령 예시 (모두 기기 안에서 처리, 인터넷 없음)\n\n")
+            append("[사진 글자 읽기 — 오프라인]\n")
+            append("· 사진 읽기   (갤러리/카메라 선택창)\n")
+            append("· 카메라로 글자 읽기\n")
+            append("· 갤러리에서 사진 읽기\n")
+            append("  → 읽은 글자는 화면·음성으로 나오고 '기억에 저장' 버튼으로 저장\n\n")
             append("[할 일]\n")
             append("· 할 일 추가 우유 사기\n")
             append("· 할 일 목록\n")
-            append("· 다 했어   /   완료 우유 사기\n\n")
+            append("· 다 했어   /   완료 우유 사기\n")
+            append("  → 작업 탭에서 '완료' 버튼 1탭으로도 됩니다\n\n")
             append("[기억]\n")
             append("· 기억해 3층 건물 관리비 12월 20일 납부\n")
             append("· 기억 찾아줘 관리비\n")
             append("· 관리비 찾아줘\n")
-            append("· 기억 목록\n\n")
+            append("· 기억 목록\n")
+            append("  → 기억 탭에서 검색·복사·삭제\n\n")
+            append("[백업]\n")
+            append("· 백업   (할 일·기억·증거 로그 전체 JSON + 저장 위치 선택)\n")
+            append("  → 백업 탭에서 검증(SHA-256)·공유\n\n")
             append("[요약]\n")
             append("· 오늘 요약\n\n")
             append("[앱 실행 — 설치된 앱 전체, 금융 앱 제외]\n")
@@ -309,7 +370,12 @@ class LocalBrain(context: Context) {
             append("· 설정 열어 / 알람 보여줘\n\n")
             append("결과는 화면·텍스트·음성으로 동시에 나옵니다. STOP을 누르면 모두 멈춥니다.")
         }
-        return BrainResult("HELP", "도움말", body, "도움말입니다. 할 일 추가, 기억해, 오늘 요약, 앱 이름 열어처럼 말하면 됩니다.")
+        return BrainResult(
+            "HELP",
+            "도움말",
+            body,
+            "도움말입니다. 사진 읽기, 할 일 추가, 기억해, 백업, 오늘 요약, 앱 이름 열어처럼 말하면 됩니다."
+        )
     }
 
     private fun note(kind: String, headline: String, spoken: String) =
@@ -328,10 +394,11 @@ class LocalBrain(context: Context) {
         0
     }
 
-    private fun queryTasks(where: String): List<TaskItem> {
+    private fun queryTasks(where: String?, limit: Int = 0): List<TaskItem> {
         val out = mutableListOf<TaskItem>()
         try {
-            db.query("tasks", null, where, null, null, null, "created_ms DESC").use { c ->
+            val limitArg = if (limit > 0) limit.toString() else null
+            db.query("tasks", null, where, null, null, null, "created_ms DESC", limitArg).use { c ->
                 while (c.moveToNext()) {
                     out.add(
                         TaskItem(

@@ -15,6 +15,19 @@ class AppController(private val context: Context) {
 
     private val governor = GovernorEngine(context)
 
+    /** v0.3: launch an app the user tapped in the discovered list (blocklist re-checked). */
+    fun launchApp(app: LaunchableApp): LaunchResult {
+        if (governor.isBlockedPackage(app.packageName) || governor.isBlockedLabel(app.label)) {
+            return LaunchResult(false, "차단 목록 앱: ${app.label} (${app.packageName})")
+        }
+        return try {
+            context.startActivity(governor.launchIntentFor(app))
+            LaunchResult(true, "${app.label} 실행 요청 완료 (package=${app.packageName})")
+        } catch (e: Exception) {
+            LaunchResult(false, "실행 실패: ${e.javaClass.simpleName} ${e.message ?: ""}".trim())
+        }
+    }
+
     fun launch(command: String, decision: Decision): LaunchResult {
         if (decision.verdict != Verdict.ALLOW) {
             return LaunchResult(false, "허용되지 않은 요청(${decision.verdict}): ${decision.reason}")
