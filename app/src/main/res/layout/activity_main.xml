@@ -15,19 +15,19 @@
             android:id="@+id/titleText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="STEP-01 로컬 AI 거버너"
+            android:text="통합 로컬 AI v0.2"
+            android:textColor="#102A14"
             android:textSize="22sp"
-            android:textStyle="bold"
-            android:textColor="#102A14" />
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/subtitleText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="오프라인 · 블루투스 음성 입출력 · 앱 제어 허용목록 · STOP · 증거 로그"
-            android:textSize="12sp"
-            android:textColor="#5A5A5A" />
+            android:text="설치 앱 전체 실행 · 할 일·기억·오늘 요약 · 화면+텍스트+음성 · 오프라인"
+            android:textColor="#5A5A5A"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/statusText"
@@ -37,8 +37,20 @@
             android:background="#E8F1E9"
             android:padding="10dp"
             android:text="준비 중..."
+            android:textColor="#102A14"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/appCountText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="#FFF6E5"
+            android:padding="10dp"
+            android:text="설치 앱 확인 중..."
+            android:textColor="#5A3E00"
             android:textSize="13sp"
-            android:textColor="#102A14" />
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/audioText"
@@ -47,8 +59,8 @@
             android:layout_marginTop="6dp"
             android:padding="4dp"
             android:text="오디오 경로 확인 중..."
-            android:textSize="12sp"
-            android:textColor="#333333" />
+            android:textColor="#333333"
+            android:textSize="12sp" />
 
         <EditText
             android:id="@+id/commandInput"
@@ -56,7 +68,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:autofillHints=""
-            android:hint="명령 입력 (예: 설정 열어 / 카메라 열어)"
+            android:hint="명령 입력 (예: 유튜브 켜줘 / 할 일 추가 우유 사기 / 오늘 요약)"
             android:imeOptions="actionSend"
             android:inputType="text"
             android:maxLines="3"
@@ -84,6 +96,39 @@
                 android:text="음성 입력" />
         </LinearLayout>
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/quickSummaryButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="오늘 요약"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/quickTaskButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="할 일 목록"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/quickHelpButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="도움말"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <Button
             android:id="@+id/stopButton"
             android:layout_width="match_parent"
@@ -96,22 +141,60 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/resultTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="0dp"
+            android:background="#102A14"
+            android:padding="10dp"
+            android:text="결과"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/resultText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:padding="8dp"
-            android:text=""
-            android:textSize="13sp"
-            android:textColor="#1A1A1A" />
+            android:background="#FFFFFF"
+            android:minHeight="60dp"
+            android:padding="10dp"
+            android:text="명령을 말하거나 입력하세요."
+            android:textColor="#1A1A1A"
+            android:textIsSelectable="true"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/copyResultButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="결과 복사"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/appListButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="설치 앱 목록"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/allowlistText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:textSize="12sp"
-            android:textColor="#444444" />
+            android:textColor="#444444"
+            android:textSize="12sp" />
 
         <View
             android:layout_width="match_parent"
@@ -125,9 +208,9 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:text="증거 로그 (SQLite + evidence_log.jsonl)"
+            android:textColor="#102A14"
             android:textSize="14sp"
-            android:textStyle="bold"
-            android:textColor="#102A14" />
+            android:textStyle="bold" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -181,8 +264,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:layout_marginBottom="24dp"
-            android:text="※ 실기기(LG V50 · Galaxy S25/S26) 런타임 동작은 이 APK에서 미검증(UNVERIFIED) 상태입니다. 설치 후 기기에서 직접 확인해야 합니다."
-            android:textSize="11sp"
-            android:textColor="#7A4B00" />
+            android:text="※ 실기기(LG V50 · Galaxy S25/S26) 런타임 동작과 블루투스 E12/Q36 음성은 이 APK에서 미검증(UNVERIFIED)입니다. 접근성 기반 타 앱 화면 자동 조작은 포함하지 않았습니다(사용자가 접근성 서비스를 켜야 동작하는 영역)."
+            android:textColor="#7A4B00"
+            android:textSize="11sp" />
     </LinearLayout>
 </ScrollView>

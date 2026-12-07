@@ -23,24 +23,31 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * STEP-01 single screen: voice (Bluetooth) + text command input, a real STOP,
- * and a live view of every Governor decision.
+ * v0.2 single screen:
+ *  - voice (Bluetooth mic) + text command input
+ *  - one local brain: tasks / memories / today summary (assistant.db)
+ *  - one app launcher: every installed non-financial app, discovered live
+ *  - every result goes to Screen + Text + Korean TTS at the same time
+ *  - a real STOP that cancels STT, TTS and Bluetooth SCO
+ *  - SHA-256 evidence log for every command and decision
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var appCountText: TextView
     private lateinit var audioText: TextView
     private lateinit var commandInput: EditText
     private lateinit var sendButton: Button
     private lateinit var micButton: Button
     private lateinit var stopButton: Button
+    private lateinit var resultTitle: TextView
     private lateinit var resultText: TextView
     private lateinit var allowlistText: TextView
     private lateinit var logText: TextView
-    private lateinit var logHeaderText: TextView
 
     private lateinit var governor: GovernorEngine
     private lateinit var appController: AppController
+    private lateinit var localBrain: LocalBrain
     private lateinit var evidence: EvidenceLogger
     private lateinit var bt: BluetoothAudioHelper
     private lateinit var tts: TtsSpeaker
@@ -49,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private var listening = false
     private var stopped = false
     private var onDeviceRecognizer = false
+    private var lastResultClip: String = ""
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -84,7 +92,8 @@ class MainActivity : AppCompatActivity() {
             bt.stopSco()
             if (stopped) return
             val msg = errorText(error)
-            resultText.text = "음성인식 오류: $msg (code=$error)"
+            resultTitle.text = "음성인식 오류"
+            resultText.text = "음성인식 오류: $msg (code=$error)\n\n텍스트 입력으로 같은 명령을 실행할 수 있습니다."
             evidence.record("VOICE", "", "FAIL", "", "STT 오류: $msg (code=$error)")
             refreshLogs()
         }
@@ -118,18 +127,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        appCountText = findViewById(R.id.appCountText)
         audioText = findViewById(R.id.audioText)
         commandInput = findViewById(R.id.commandInput)
         sendButton = findViewById(R.id.sendButton)
         micButton = findViewById(R.id.micButton)
         stopButton = findViewById(R.id.stopButton)
+        resultTitle = findViewById(R.id.resultTitle)
         resultText = findViewById(R.id.resultText)
         allowlistText = findViewById(R.id.allowlistText)
         logText = findViewById(R.id.logText)
-        logHeaderText = findViewById(R.id.logHeaderText)
 
         governor = GovernorEngine(this)
         appController = AppController(applicationContext)
+        localBrain = LocalBrain(this)
         evidence = EvidenceLogger(this)
         bt = BluetoothAudioHelper(this)
         tts = TtsSpeaker(this)
@@ -139,18 +150,16 @@ class MainActivity : AppCompatActivity() {
         bt.start()
         tts.init()
 
-        allowlistText.text = buildString {
-            append(governor.allowlistSummary())
-            append("\n")
-            append(governor.blockedAppSummary())
-            append("\n")
-            append(governor.technologyNote())
-        }
-        logHeaderText.text = "증거 로그 (SQLite + evidence_log.jsonl)"
+        logText.text = "(기록 없음)"
 
         sendButton.setOnClickListener { onSend() }
         micButton.setOnClickListener { onMic() }
         stopButton.setOnClickListener { stopEverything("STOP 버튼") }
+        findViewById<Button>(R.id.quickSummaryButton).setOnClickListener { runCommand("오늘 요약", "BUTTON") }
+        findViewById<Button>(R.id.quickTaskButton).setOnClickListener { runCommand("할 일 목록", "BUTTON") }
+        findViewById<Button>(R.id.quickHelpButton).setOnClickListener { runCommand("도움말", "BUTTON") }
+        findViewById<Button>(R.id.copyResultButton).setOnClickListener { copyResult() }
+        findViewById<Button>(R.id.appListButton).setOnClickListener { showAppList() }
         findViewById<Button>(R.id.refreshLogButton).setOnClickListener { refreshLogs() }
         findViewById<Button>(R.id.copyLogButton).setOnClickListener { copyLogToClipboard() }
         findViewById<Button>(R.id.clearLogButton).setOnClickListener { confirmClearLog() }
@@ -166,6 +175,7 @@ class MainActivity : AppCompatActivity() {
 
         requestPermissionsIfNeeded()
         refreshStatus()
+        refreshCounters()
         updateAudioText()
         updateMicButton()
         refreshLogs()
@@ -174,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        refreshCounters()
         refreshLogs()
         handler.removeCallbacks(audioTick)
         handler.post(audioTick)
@@ -208,7 +219,7 @@ class MainActivity : AppCompatActivity() {
     private fun onSend() {
         val text = commandInput.text.toString().trim()
         if (text.isEmpty()) {
-            resultText.text = "명령이 비어 있습니다. 예: \"설정 열어\", \"카메라 열어\""
+            resultText.text = "명령이 비어 있습니다. 예: \"유튜브 켜줘\", \"할 일 추가 우유 사기\", \"오늘 요약\""
             return
         }
         runCommand(text, "TEXT")
@@ -252,31 +263,53 @@ class MainActivity : AppCompatActivity() {
         }
         listening = true
         updateMicButton()
-        resultText.text = "음성 입력 대기 중... (블루투스 헤드셋 마이크, 오프라인 인식 우선)"
+        resultTitle.text = "음성 입력 대기 중"
+        resultText.text = "블루투스 헤드셋 마이크 · 오프라인 인식 우선\n예: \"유튜브 켜줘\", \"할 일 목록\", \"오늘 요약\""
         try {
             engine.startListening(intent)
         } catch (e: Exception) {
             listening = false
             updateMicButton()
-            resultText.text = "음성인식 시작 실패: ${e.javaClass.simpleName} ${e.message ?: ""}"
+            val detail = e.message ?: ""
+            resultText.text = "음성인식 시작 실패: ${e.javaClass.simpleName} $detail"
         }
     }
 
-    // ---------------------------------------------------------------- governor
+    // ---------------------------------------------------------------- routing
     private fun runCommand(raw: String, source: String) {
         val command = raw.trim()
         if (command.isEmpty()) return
         stopped = false
+
+        // 1) Local assistant (tasks / memories / summary) — never launches anything.
+        val brain = localBrain.handle(command, evidence.recent(5))
+        if (brain != null) {
+            evidence.record(stageOf(brain.kind), command, "ALLOW", brain.kind, "로컬 처리: ${brain.headline} / source=$source")
+            present(brain.headline, brain.body, brain.spoken)
+            refreshLogs()
+            refreshCounters()
+            return
+        }
+
+        // 2) Governor: launch an installed, non-financial app.
         val decision = governor.decide(command)
         when (decision.verdict) {
             Verdict.BLOCK -> {
                 evidence.record("COMMAND", command, "BLOCK", decision.packageName, "${decision.reason} / source=$source")
-                announce("차단되었습니다. ${decision.reason}", command)
+                present(
+                    "차단 — ${decision.reason}",
+                    "금융·결제 관련 요청은 실행하지 않습니다.\n\n명령: \"$command\"\n사유: ${decision.reason}\n\n할 일·기억·요약은 그대로 사용할 수 있습니다.",
+                    "차단되었습니다. ${decision.reason}"
+                )
             }
 
             Verdict.FAIL -> {
                 evidence.record("COMMAND", command, "FAIL", decision.packageName, "${decision.reason} / source=$source")
-                announce("실행하지 못했습니다. ${decision.reason}", command)
+                present(
+                    "실행하지 못했습니다",
+                    "명령: \"$command\"\n사유: ${decision.reason}\n\n앱 실행은 \"앱 이름 + 열어/켜줘\"로 말하세요. 예: \"카톡 열어\", \"네이버 지도 실행\"",
+                    "실행하지 못했습니다. ${decision.reason}"
+                )
             }
 
             Verdict.ALLOW -> {
@@ -284,24 +317,55 @@ class MainActivity : AppCompatActivity() {
                 val verdict = if (res.ok) "ALLOW" else "FAIL"
                 evidence.record("COMMAND", command, verdict, decision.packageName, "${res.message} / source=$source")
                 val label = decision.label.ifBlank { decision.packageName }
-                announce(
-                    if (res.ok) "$label 실행했습니다. 허용목록 통과." else "실행 실패. ${res.message}",
-                    command
-                )
+                if (res.ok) {
+                    present(
+                        "실행 — $label",
+                        "앱을 실행했습니다.\n\n앱: $label\n패키지: ${decision.packageName}\n판정: ${decision.reason}\n명령: \"$command\"",
+                        "$label 실행했습니다."
+                    )
+                } else {
+                    present(
+                        "실행 실패 — $label",
+                        "앱 실행에 실패했습니다.\n\n이유: ${res.message}\n패키지: ${decision.packageName}",
+                        "실행에 실패했습니다. ${res.message}"
+                    )
+                }
             }
         }
         refreshLogs()
     }
 
-    private fun announce(text: String, command: String) {
-        resultText.text = text + "\n명령: \"$command\""
+    private fun stageOf(kind: String): String = when (kind.substringBefore('_')) {
+        "TASK" -> "TASK"
+        "MEMORY" -> "MEMORY"
+        "TODAY" -> "SUMMARY"
+        "HELP" -> "HELP"
+        else -> "BRAIN"
+    }
+
+    /** Screen + Text + Voice at the same time. */
+    private fun present(title: String, body: String, spoken: String) {
+        lastResultClip = "$title\n\n$body"
+        resultTitle.text = title
+        resultText.text = body
         val scoActive = bt.isScoConnected() || bt.isScoAudioOn()
-        tts.speak(text, scoActive)
+        tts.speak(spoken, scoActive)   // Korean TTS via speaker / A2DP / SCO
         if (scoActive) {
             handler.postDelayed({
                 if (!listening) bt.stopSco()
             }, 6000L)
         }
+    }
+
+    private fun copyResult() {
+        if (lastResultClip.isBlank()) {
+            resultText.text = "복사할 결과가 없습니다."
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("local-ai-result", lastResultClip))
+        resultTitle.text = "결과 복사됨"
+        resultText.text = lastResultClip
     }
 
     private fun stopEverything(reason: String) {
@@ -316,7 +380,8 @@ class MainActivity : AppCompatActivity() {
         bt.stopSco()
         updateMicButton()
         val command = commandInput.text.toString().trim()
-        resultText.text = "STOP 완료 — 음성인식 취소 · TTS 정지 · SCO 해제 (사유: $reason)"
+        resultTitle.text = "STOP 완료"
+        resultText.text = "음성인식 취소 · TTS 정지 · 블루투스 SCO 해제 (사유: $reason)"
         evidence.record("STOP", command, "BLOCK", "", "사용자 STOP: $reason")
         refreshLogs()
     }
@@ -368,7 +433,7 @@ class MainActivity : AppCompatActivity() {
                 .append(if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) "허용" else "미허용")
         }
         val sttMode = when {
-            onDeviceRecognizer -> "온디바이스 인식기 사용 중 (네트워크 없음)"
+            onDeviceRecognizer -> "온디바이스 인식기 사용 중"
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "기본 인식기 (오프라인 우선 요청)"
             else -> "기본 인식기 (Android 11 이하)"
         }
@@ -377,8 +442,33 @@ class MainActivity : AppCompatActivity() {
             append(" / ").append(sttMode)
             append("\nTTS: ").append(tts.status)
             append("\n권한: ").append(perms)
-            append("\n네트워크: 인터넷 권한 없음(오프라인 전용 빌드)")
+            append("\n네트워크: 인터넷 권한 없음 (오프라인 전용)")
         }
+    }
+
+    private fun refreshCounters() {
+        appCountText.text = buildString {
+            append("실행 가능 앱 ").append(governor.allowedAppCount()).append("개")
+            append(" · 금융 앱 ").append(governor.blockedAppCount()).append("개 차단")
+            append("\n할 일 ").append(localBrain.pendingTaskCount()).append("개 남음")
+            append(" · 기억 ").append(localBrain.memoryCount()).append("건")
+        }
+        allowlistText.text = buildString {
+            append(governor.technologyNote())
+            append("\n앱 실행은 \"이름 + 열어/켜줘\"로 말하면 됩니다. 금융 앱은 목록에서 제외되어 절대 실행되지 않습니다.")
+        }
+    }
+
+    private fun showAppList() {
+        governor.refreshIndex()
+        val message = governor.appListText()
+        AlertDialog.Builder(this)
+            .setTitle("설치 앱 목록 (금융 앱 제외)")
+            .setMessage(message)
+            .setPositiveButton("닫기", null)
+            .setNeutralButton("다시 검색") { _, _ -> showAppList() }
+            .show()
+        refreshCounters()
     }
 
     private fun updateAudioText() {
@@ -405,6 +495,7 @@ class MainActivity : AppCompatActivity() {
         val text = evidence.exportText(200)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("governor-evidence", text))
+        resultTitle.text = "로그 복사됨"
         resultText.text = "증거 로그 ${evidence.count()}건을 클립보드에 복사했습니다.\n파일: ${evidence.jsonlPath()}"
     }
 
