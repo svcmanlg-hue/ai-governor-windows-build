@@ -3,6 +3,7 @@ package com.technote.governor.step01
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +20,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -96,6 +98,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var backupStatusText: TextView
     private lateinit var logText: TextView
+    private lateinit var accessibilityStatusText: TextView
 
     // ----------------------------------------------------------------- objects
     private lateinit var governor: GovernorEngine
@@ -265,6 +268,7 @@ class MainActivity : AppCompatActivity() {
 
         backupStatusText = findViewById(R.id.backupStatusText)
         logText = findViewById(R.id.logText)
+        accessibilityStatusText = findViewById(R.id.accessibilityStatusText)
 
         governor = GovernorEngine(this)
         appController = AppController(applicationContext)
@@ -299,6 +303,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.photoGalleryButton).setOnClickListener { pickFromGallery("버튼") }
         findViewById<Button>(R.id.photoCameraButton).setOnClickListener { takePhoto("버튼") }
         saveOcrMemoryButton.setOnClickListener { saveOcrToMemory() }
+        findViewById<Button>(R.id.accessibilitySettingsButton).setOnClickListener { openAccessibilitySettings() }
+        findViewById<Button>(R.id.readScreenButton).setOnClickListener { runCommand("화면 읽어줘", "BUTTON") }
         findViewById<Button>(R.id.copyOcrButton).setOnClickListener { copyOcr() }
         findViewById<Button>(R.id.appListButton).setOnClickListener { showAppList() }
         findViewById<Button>(R.id.rescanAppsButton).setOnClickListener { rescanApps() }
@@ -350,6 +356,7 @@ class MainActivity : AppCompatActivity() {
 
         requestPermissionsIfNeeded()
         refreshStatus()
+        refreshAccessibilityStatus()
         refreshCounters()
         updateAudioText()
         updateMicButton()
@@ -366,6 +373,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        refreshAccessibilityStatus()
         refreshCounters()
         refreshLogs()
         handler.removeCallbacks(audioTick)
@@ -464,12 +472,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------------------------------------------------------- routing
+    /**
+     * One spoken sentence can carry several steps (v0.4 "연쇄 실행"):
+     *   "유튜브 열어 그리고 화면 읽어줘"  → launch, wait for the new screen, read it
+     *   "아래로 내려줘 그리고 확인 눌러줘" → scroll, then press
+     * Every step goes through the same routing and evidence log as a single command.
+     */
     private fun runCommand(raw: String, source: String) {
         val command = raw.trim()
         if (command.isEmpty()) return
         stopped = false
+        val steps = CommandChain.split(command)
+        if (steps.size > 1) {
+            runChain(steps, source)
+            return
+        }
+        runSingle(command, source)
+    }
 
-        // 0) v0.3 field commands: photo OCR and backup.
+    private fun runChain(steps: List<String>, source: String) {
+        var index = 0
+        fun step() {
+            if (stopped || index >= steps.size) return
+            val current = steps[index]
+            index++
+            runSingle(current, source)
+            // An app launch needs a moment before the next step can see the new screen.
+            if (index < steps.size) handler.postDelayed({ step() }, 3500L)
+        }
+        evidence.record("CHAIN", steps.joinToString(" → "), "ALLOW", "", "연쇄 ${steps.size}단계 / source=$source")
+        step()
+    }
+
+    private fun runSingle(raw: String, source: String) {
+        val command = raw.trim()
+        if (command.isEmpty()) return
+        stopped = false
+
+        // 0) v0.4 accessibility control: read screen / press / scroll / back / home.
+        val control = ControlCommandParser.parse(command)
+        if (control != null) {
+            handleControl(control, command, source)
+            return
+        }
+
+        // 0-1) v0.3 field commands: photo OCR and backup.
         val field = FieldCommandParser.parse(command)
         if (field != null) {
             when (field) {
@@ -555,6 +602,98 @@ class MainActivity : AppCompatActivity() {
             }
         }
         refreshLogs()
+    }
+
+    // -------------------------------------------------- accessibility control
+    private fun handleControl(action: ControlCommand, command: String, source: String) {
+        val service = TechNoteAccessibilityService.instance()
+        if (service == null) {
+            val enabled = isAccessibilityServiceEnabled()
+            val notBound = if (enabled) {
+                ControlResult(
+                    false,
+                    "접근성 서비스 연결 대기 중",
+                    "설정에서는 켜져 있지만 아직 이 앱에 연결되지 않았습니다.\n\n" +
+                        "· 접근성 설정에서 '통합 로컬 AI 화면 읽기'를 껐다가 다시 켜 보세요.\n" +
+                        "· 또는 이 앱을 완전히 닫았다가 다시 열어 주세요.\n\n" +
+                        "연결되면 \"화면 읽어줘\"가 바로 동작합니다.",
+                    "접근성 서비스가 아직 연결되지 않았습니다. 설정에서 껐다 켜 주세요."
+                )
+            } else {
+                ControlResult.inactive()
+            }
+            evidence.record(
+                "CONTROL", command, "FAIL", "",
+                (if (enabled) "접근성 설정 켜짐 · 서비스 미바인딩" else "접근성 서비스 미활성") + " / source=$source"
+            )
+            present(notBound.title, notBound.body, notBound.spoken)
+            refreshAccessibilityStatus()
+            refreshLogs()
+            selectTab(0)
+            return
+        }
+        val result = when (action) {
+            ControlCommand.ReadScreen -> service.readScreen()
+            is ControlCommand.Click -> service.click(action.target)
+            ControlCommand.ScrollDown -> service.scroll(true)
+            ControlCommand.ScrollUp -> service.scroll(false)
+            ControlCommand.Back -> service.back()
+            ControlCommand.Home -> service.home()
+        }
+        evidence.record(
+            "CONTROL", command, result.verdict, result.packageName,
+            "${result.title} / source=$source"
+        )
+        present(result.title, result.body, result.spoken)
+        refreshAccessibilityStatus()
+        refreshLogs()
+    }
+
+    /** True when the service is bound, or at least switched on in system settings. */
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        if (TechNoteAccessibilityService.isRunning()) return true
+        val expected = ComponentName(this, TechNoteAccessibilityService::class.java)
+        val enabled = try {
+            Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+        } catch (e: Exception) {
+            ""
+        }
+        return enabled.split(':').any {
+            it.equals(expected.flattenToString(), true) ||
+                it.equals(expected.flattenToShortString(), true)
+        }
+    }
+
+    private fun refreshAccessibilityStatus() {
+        val bound = TechNoteAccessibilityService.isRunning()
+        val enabled = isAccessibilityServiceEnabled()
+        accessibilityStatusText.text = when {
+            bound -> "켜짐 · 연결됨 — 말로 화면 읽기·버튼 누르기·스크롤·뒤로·홈을 합니다.\n" +
+                "금융 앱 화면에서는 읽지도, 누르지도, 넘기지도 않습니다."
+            enabled -> "설정에서 켜졌지만 아직 연결되지 않았습니다. 접근성 설정에서 '통합 로컬 AI 화면 읽기'를 껐다 켜거나 앱을 다시 실행해 주세요."
+            else -> "꺼짐 — '접근성 설정 열기'에서 '통합 로컬 AI 화면 읽기'를 켜면 화면 읽기·버튼 누르기가 동작합니다."
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            evidence.record("CONTROL", "접근성 설정 열기", "ALLOW", "", "Settings.ACTION_ACCESSIBILITY_SETTINGS")
+            refreshLogs()
+        } catch (e: Exception) {
+            present(
+                "설정을 열지 못했습니다",
+                "접근성 설정 화면을 열 수 없습니다: ${e.javaClass.simpleName}\n\n" +
+                    "설정 > 접근성 > 설치된 서비스에서 '통합 로컬 AI 화면 읽기'를 직접 켜 주세요.",
+                "접근성 설정을 열지 못했습니다."
+            )
+        }
     }
 
     private fun stageOf(kind: String): String = when (kind.substringBefore('_')) {
@@ -1123,6 +1262,13 @@ class MainActivity : AppCompatActivity() {
             append("\nTTS: ").append(tts.status)
             append("\n권한: ").append(perms)
             append("\nOCR: 기기 내장 한국어 모델 (오프라인)")
+            append("\n접근성: ").append(
+                when {
+                    TechNoteAccessibilityService.isRunning() -> "켜짐 · 연결됨"
+                    isAccessibilityServiceEnabled() -> "설정 켜짐 · 연결 대기"
+                    else -> "꺼짐"
+                }
+            )
             append("\n네트워크: 인터넷 권한 없음 (오프라인 전용)")
         }
     }

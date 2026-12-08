@@ -11,8 +11,8 @@ android {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3.0-field"
+        versionCode = 4
+        versionName = "0.4.0-control"
 
         // The bundled OCR pipeline ships a large native library per ABI. Real
         // phones (LG V50, Galaxy S25/S26) are arm64; 32-bit arm is kept for older
@@ -55,4 +55,7 @@ dependencies {
     // so it works with no network and needs no INTERNET permission.
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // v0.4 JVM unit tests for the control parser / matcher / financial policy.
+    testImplementation("junit:junit:4.13.2")
 }

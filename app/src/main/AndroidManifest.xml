@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Voice input / TTS routing -->
+    <!-- Voice input / TTS routing. v0.4 accessibility adds no permission of its
+         own: the service is bound by the system, not by a normal permission. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission
@@ -144,6 +145,24 @@
         <uses-library
             android:name="org.apache.http.legacy"
             android:required="false" />
+
+        <!-- v0.4: screen reading and in-app control. Bound only by the system
+             (BIND_ACCESSIBILITY_SERVICE is a signature|privileged permission),
+             and switched on by the user in Settings > Accessibility. Nothing is
+             read or pressed while a financial/payment app is in front
+             (ControlPolicy in code). -->
+        <service
+            android:name=".TechNoteAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- v0.3: hands the camera a real file URI and shares the JSON backup. -->
         <provider

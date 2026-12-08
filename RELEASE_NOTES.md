@@ -1,53 +1,46 @@
-## 통합 로컬 AI v0.3 — `0.3.0-field` (debug APK)
+## 통합 로컬 AI v0.4 — `0.4.0-control` (debug APK)
 
 ### 다운로드
-- `TechNote_DEVICE_TEST_LG_VELVET.apk` (debug 서명, versionCode 3, 26.4 MB)
+- `TechNote_DEVICE_TEST_LG_VELVET.apk` (debug 서명, versionCode 4)
 - `SHA256SUMS.txt` (APK 해시)
 
-### v0.3에서 새로 된 것
-- **오프라인 사진·카메라 글자 읽기(OCR)**: 오늘 탭의 두 버튼 또는 `사진 읽기` / `글자 읽기` /
-  `카메라로 글자 읽기` / `갤러리에서 사진 읽기` 명령. 읽은 글자를 화면·텍스트·한국어 TTS로
-  동시에 보여 주고, `기억에 저장` 1탭으로 `assistant.db`에 저장합니다.
-  - ML Kit 한국어 **번들 모델**이 APK 안에 들어 있어 인터넷 없이 동작합니다
-    (`assets/mlkit-google-ocr-models/.../Kore_ctc/…`, `lib/.../libmlkit_google_ocr_pipeline.so`)
-  - ML Kit 전송 라이브러리가 요구한 `INTERNET` 권한은 매니페스트 병합에서 제거(REJECTED) —
-    최종 APK에 인터넷 권한이 없습니다.
-- **4탭 현장 흐름**: `오늘 · 작업 · 기억 · 백업`
-  - 오늘: 오늘 요약 · 사진 글자 읽기 · 실행 가능 앱 수와 설치 앱 목록(눌러서 실행)
-  - 작업: 남은 할 일 목록 + 항목마다 `완료` 1탭, 입력창에서 바로 추가
-  - 기억: 키워드 검색 + `복사`/`삭제`, 새 기억 저장, 내장 현장 참고 노트
-  - 백업: 아래
-- **전체 백업(JSON) + 검증**
-  - `전체 백업 내보내기` 1탭 → `Android/data/com.technote.governor.step01/files/TechNoteBackup/`
-    에 할 일·기억·증거 로그를 한 파일로 저장 + `SHA256SUMS.txt`
-  - 이어서 저장 위치 선택창이 떠서 문서 폴더 등 원하는 곳에도 저장, `백업 파일 공유`로 전송
-  - `백업 검증 (SHA-256)`: 파일을 다시 읽어 해시 재계산·비교
-  - `무결성 검사`: 증거 로그 기록별 SHA-256 재계산 결과(일치/불일치) 표시
-- 버전 `0.3.0-field` (versionCode 3), 앱 이름 `통합 로컬 AI v0.3`
-- APK에는 arm64-v8a·armeabi-v7a 네이티브 라이브러리만 포함(에뮬레이터용 x86 제외, 약 22 MB 절감)
+### v0.4에서 새로 된 것 — 접근성 화면 읽기·앱 제어
+- **`TechNoteAccessibilityService`**: 현재 화면의 포그라운드 패키지와 텍스트/버튼 노드를 읽고,
+  말한 명령을 실제 화면에서 실행합니다. 사용자가 설정에서 한 번 켜야 동작합니다.
+- **명령**
+  - `화면 읽어줘` → 화면 글자 요약을 화면 + 한국어 TTS로
+  - `확인 눌러줘` / `설정 버튼 눌러줘` → 텍스트·contentDescription 매칭 후 접근성 클릭
+    (클릭이 막히면 좌표 터치)
+  - `아래로 내려줘` / `위로 올려줘` → 스크롤 (없으면 화면 쓸기)
+  - `뒤로 가기` / `홈으로` → `GLOBAL_ACTION_BACK` / `GLOBAL_ACTION_HOME`
+- **음성 연쇄 실행**: `유튜브 열어 그리고 화면 읽어줘`처럼 한 문장으로 앱 실행 → 화면 읽기.
+  `그리고 / 그다음 / 하고 나서`로 최대 4단계, STOP이면 남은 단계 취소
+- **오늘 탭 접근성 카드**: 상태(켜짐·연결됨 / 설정 켜짐·연결 대기 / 꺼짐),
+  `접근성 설정 열기`, `지금 화면 읽어줘` 버튼
+- **금융·결제 앱 차단 유지(강화)**: 금융 앱이 앞에 있으면 읽기·누르기·스크롤·뒤로·홈을
+  모두 거부하고 빈 결과 반환. `결제 눌러줘`처럼 대상에 금융 단어가 있어도 거부
+- 앱 이름 `통합 로컬 AI v0.4`, versionCode 4 / versionName `0.4.0-control`
 
-### 그대로 유지된 것
-- 인터넷 권한 없음 (오프라인 전용), `QUERY_ALL_PACKAGES` 기반 설치 앱 전체 발견
-- 금융 앱 이중 차단, 앱 이름 일치(한/영·줄임말·오타), 모호하면 실행 안 함
-- 로컬 두뇌(`assistant.db`): 할 일·기억·오늘 요약
-- 화면 + 텍스트 + 한국어 TTS 동시 출력, STOP 버튼, 블루투스 SCO 라우팅
-- 증거 로그(SQLite + `evidence_log.jsonl`, SHA-256)
+### 그대로 유지된 것 (v0.3)
+- 오프라인 한국어 ML Kit OCR(번들 모델, INTERNET 권한 없음), 4탭 `오늘·작업·기억·백업`
+- 설치된 비금융 앱 전체 발견·실행, 앱 이름 일치(한/영·줄임말·오타), 모호하면 실행 안 함
+- 로컬 두뇌(`assistant.db`), JSON 전체 백업 + SHA-256 검증
+- 화면 + 텍스트 + 한국어 TTS 동시 출력, STOP, 블루투스 SCO, 온디바이스 STT, 증거 로그
 
 ### 검증 상태 (NO VERIFY → NO PASS)
 PASS (이 환경에서 실제 실행)
 - `./gradlew clean assembleDebug` → BUILD SUCCESSFUL, 0 errors
-- aapt: versionCode 3 / versionName 0.3.0-field / `QUERY_ALL_PACKAGES` 있음 /
-  **INTERNET 없음** / native-code arm64-v8a, armeabi-v7a
-- 매니페스트 병합 로그: `INTERNET` 요청이 `tools:node="remove"`로 REJECTED,
-  FileProvider·mlkitinitprovider 등록 확인
-- APK 안에 한국어 OCR 모델 asset과 OCR 네이티브 라이브러리 존재 확인
-- apksigner: debug 서명 v2 검증 통과
-- JVM 검증: 앱 이름 일치 33/33 · 한국어 명령 해석 20/20 · v0.3 OCR/백업 36/36 (총 89/89)
-- 백업 JSON을 Python json 파서로 파싱하고 해시를 독립 재계산해 일치 확인
-- Android lint: 0 errors
+- `./gradlew lintDebug` → **0 errors** (109 warnings, 기존 수준)
+- `./gradlew testDebugUnitTest` → **13/13 통과** (접근성 파서·노드 매칭·금융 차단)
+- 순수 Kotlin JVM 검증 **215/215** (기존 89 + 신규 126)
+- aapt: versionCode 4 / versionName 0.4.0-control / **INTERNET 0건** /
+  `BIND_ACCESSIBILITY_SERVICE` 서비스 + `accessibility_service_config`
+  (`canRetrieveWindowContent`, `canPerformGestures`) 확인
+- apksigner: debug 서명 v2, 인증서 SHA-256 `c0b5a2a9…` (v0.3과 동일 → 덮어 설치 시 DB 유지)
+- APK 안에 `TechNoteAccessibilityService`, `ControlCommandParser`, `UiNodeMatcher`,
+  `ScreenTextSummary`, `ControlPolicy`, `CommandChain` 클래스 존재
 
 UNVERIFIED (실기기에서 확인해야 함)
-- LG V50 / Galaxy S25·S26 설치·실행
-- 실제 사진의 한국어 OCR 정확도, 카메라·갤러리 인텐트, 촬영 사진 회전 보정
-- 발견 앱 수·금융 앱 분류, 헤드셋 STT·SCO, 기기 TTS 한국어 음성
-- 제조사 파일 앱의 저장 위치 선택(SAF) 동작 차이
+- 접근성 서비스 실제 바인딩, 타 앱 화면 읽기/누르기/스크롤, 앱별 노드 노출 차이
+- 연쇄 실행 대기(3.5초) 후 새 화면 인식, Bluetooth SCO, 기기 TTS 한국어
+- 실제 사진 OCR 정확도, 제조사 접근성 설정 화면의 서비스 표기

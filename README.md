@@ -1,77 +1,76 @@
-# 통합 로컬 AI v0.3 — 현장 OCR · 작업 · 기억 · 백업
+# 통합 로컬 AI v0.4 — 화면 읽기 · 앱 제어 · 현장 OCR · 작업 · 기억 · 백업
 
 `app-debug.apk` → 배포 자산 이름 **TechNote_DEVICE_TEST_LG_VELVET.apk**
-버전: `0.3.0-field` (versionCode 3) · 패키지: `com.technote.governor.step01`
-APK 크기: 26.4 MB (arm64-v8a + armeabi-v7a)
+버전: `0.4.0-control` (versionCode 4) · 패키지: `com.technote.governor.step01`
 
-v0.2(`0.2.0-unified`)와 **같은 저장소·같은 단일 기준선**을 올린 빌드입니다.
-새로 만든 프로젝트나 복제본이 아니라 `b998022` 위에 기능을 더했습니다.
+v0.3(`0.3.0-field`, `ca7c0d2`)와 **같은 저장소·같은 단일 기준선**을 올린 빌드입니다.
+새로 만든 프로젝트나 복제본이 아니라 `ca7c0d2` 위에 접근성 제어를 더했습니다.
+서명 인증서가 v0.2·v0.3과 같아서(debug, SHA-256 `c0b5a2a9…`) **덮어 설치하면 기존
+`assistant.db`(할 일·기억)와 증거 로그가 그대로 남습니다.**
 
-## v0.3에서 새로 구현된 것
+## v0.4에서 새로 구현된 것 — 접근성(AccessibilityService) 화면 읽기·앱 제어
 
-### 1. 오프라인 사진·카메라 글자 읽기 (OCR)
-- **오늘** 탭에 버튼 두 개:
-  - `사진 글자 읽기 — 갤러리에서 고르기` (`ActivityResultContracts.GetContent`)
-  - `사진 글자 읽기 — 카메라로 찍기` (`TakePicture` + FileProvider 전체 해상도 촬영)
-- 음성·텍스트 명령도 같은 동작을 합니다.
-  - `사진 읽기` / `사진 글자 읽기` / `글자 읽기` / `OCR` → 갤러리·카메라 선택창
-  - `카메라로 글자 읽기` / `사진 찍어서 읽기` → 카메라
-  - `갤러리에서 사진 읽기` / `앨범 사진 읽기` → 갤러리
-- 읽은 글자는 **화면 + 텍스트 + 한국어 TTS**로 동시에 나오고, 결과 카드의
-  **`기억에 저장`** 버튼 한 번으로 `assistant.db`(기억, 종류 `사진OCR`)에 저장됩니다.
-- 사진은 EXIF 회전을 보정해 최대 2600px로 디코드한 뒤 ML Kit에 넘깁니다.
+### 1. `TechNoteAccessibilityService`
+- `AccessibilityService` + `res/xml/accessibility_service_config.xml`
+  (`canRetrieveWindowContent`, `canPerformGestures`, window state/content 이벤트)
+- 매니페스트: `android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"`
+  (시스템만 바인딩할 수 있는 권한. 앱이 스스로 켜지 못하고 **사용자가 설정에서 켜야** 함)
+- 현재 화면의 **포그라운드 패키지명**과 텍스트/버튼/설명 노드를 BFS로 수집
+  (깊이 25, 노드 500개 상한, 라벨 노드 200개 상한)
 
-**정말 오프라인인가 — 확인한 근거**
-- 사용 라이브러리: `com.google.mlkit:text-recognition-korean:16.0.1` (bundled/standalone 판)
-- 한국어 인식 모델이 APK 안에 들어 있습니다:
-  `assets/mlkit-google-ocr-models/gocr/gocr_models/line_recognition_legacy_mobile/Kore_ctc/optical/lstm_model.fb` (795,904 bytes) 등
-- 네이티브 엔진도 APK 안에 있습니다: `lib/arm64-v8a/libmlkit_google_ocr_pipeline.so`,
-  `lib/armeabi-v7a/libmlkit_google_ocr_pipeline.so`
-- ML Kit의 전송(telemetry) 라이브러리 `com.google.android.datatransport:transport-backend-cct`가
-  `android.permission.INTERNET`을 요구했지만, 매니페스트 병합에서 **거부(REJECTED)** 되었습니다.
-  증거: `app/build/outputs/logs/manifest-merger-debug-report.txt`
-  ```
-  uses-permission#android.permission.INTERNET
-  ADDED from app/src/main/AndroidManifest.xml (tools:node="remove")
-  REJECTED from [com.google.android.datatransport:transport-backend-cct:2.3.3] .../AndroidManifest.xml
-  ```
-- 최종 APK `aapt dump permissions`에 `android.permission.INTERNET`이 **없습니다**.
-  안드로이드에서 INTERNET 권한이 없으면 앱은 소켓을 열 수 없으므로, 텔레메트리 코드가
-  남아 있어도 무엇도 내보낼 수 없습니다.
+### 2. 말로 하는 화면 제어 (`ControlCommandParser`, 순수 Kotlin)
+| 명령 | 동작 |
+|---|---|
+| `화면 읽어줘` / `지금 화면 읽어줘` / `읽어줘` | 화면 글자를 모아 중복 제거·요약 → 화면 + 한국어 TTS 낭독 |
+| `확인 눌러줘` / `설정 버튼 눌러줘` / `좋아요 클릭해줘` | 텍스트·contentDescription 매칭 → 접근성 클릭, 실패 시 좌표 터치 |
+| `아래로 내려줘` / `스크롤 내려줘` | 스크롤 노드 `ACTION_SCROLL_FORWARD`, 없으면 화면 쓸기 |
+| `위로 올려줘` / `화면 올려줘` | `ACTION_SCROLL_BACKWARD` / 화면 쓸기 |
+| `뒤로 가기` / `이전 화면으로` | `GLOBAL_ACTION_BACK` |
+| `홈으로` / `홈 화면으로 가줘` | `GLOBAL_ACTION_HOME` |
 
-### 2. 4탭 현장 흐름 (`오늘 · 작업 · 기억 · 백업`)
-음성/텍스트 명령줄, STOP, 결과 카드(화면+텍스트+TTS)는 탭 위에 그대로 있습니다.
-- **오늘**: 오늘 요약, 사진 글자 읽기(갤러리/카메라), 읽은 글자 + `기억에 저장`/`복사`,
-  실행 가능 앱 수·금융 앱 차단 수, `설치 앱 목록`(항목을 누르면 바로 실행), `앱 다시 검색`
-- **작업**: 남은 할 일 목록 + 항목마다 **`완료`** 버튼(입력 없이 1탭), 위 입력창의 `추가`
-  (명령 문법 없이 바로 저장), 남은/완료 개수 표시
-- **기억**: 검색창(키워드) + `검색`/`전체`, 기억마다 `복사`/`삭제`, 새 기억 입력 + `저장`,
-  내장 현장 참고 노트 5건 포함
-- **백업**: 아래 3번
+- **다른 기능을 가로채지 않음**: `사진 읽어줘`·`글자 읽어줘`는 OCR, `유튜브 켜줘`는 앱 실행,
+  `할 일 추가 …`·`기억 찾아줘 …`는 로컬 두뇌로 그대로 갑니다 (JVM 검증).
+- **UI 노드 매칭**: 정확한 텍스트 > contentDescription > 시작/포함 > 글자 순서 > 유사 철자.
+  서로 다른 이름이 같은 점수로 올라오면 **누르지 않고** 후보를 알려 줍니다.
+  같은 이름이 여러 개면 그중 누를 수 있는 노드를 먼저 고릅니다.
 
-### 3. 전체 백업 (JSON) + SHA-256 검증
-- **`전체 백업 내보내기 (JSON)`** 한 번:
-  1. 할 일·기억·증거 로그 전체를 JSON 한 파일로 만듭니다.
-  2. 앱 전용 외부 저장소에 씁니다(저장 권한 불필요):
-     `/sdcard/Android/data/com.technote.governor.step01/files/TechNoteBackup/TechNoteBackup_YYYYMMDD_HHMMSS.json`
-     같은 폴더에 `SHA256SUMS.txt`도 씁니다.
-  3. 곧바로 저장 위치 선택창(`ACTION_CREATE_DOCUMENT`)이 떠서 **문서 폴더 등 원하는 곳에도**
-     같은 파일을 저장할 수 있습니다.
-  4. `백업 파일 공유`(FileProvider + `ACTION_SEND`)로 카카오톡·메일·드라이브로 바로 보낼 수 있습니다.
-- 파일 형식 `technote-backup/1`: `tasks`, `memories`, `evidence`, `counts`, `integrity`.
-  `integrity.sha256`은 같은 JSON에서 해시 값만 `PENDING`으로 바꾼 문자열의 SHA-256입니다.
-  앱의 `백업 검증 (SHA-256)` 버튼이 파일을 다시 읽어 이 값을 재계산해 비교합니다.
-  (앱 없이도 검증 가능: 해시 값을 `PENDING`으로 바꿔 SHA-256을 계산하면 됩니다.)
-- **증거 로그 뷰어**를 백업 탭으로 옮겼고, `무결성 검사` 버튼이 기록마다 SHA-256을 다시
-  계산해 일치/불일치 건수를 보여 줍니다.
+### 3. 음성 명령 연쇄 실행 (`CommandChain`)
+- 한 문장을 `그리고 / 그다음 / 하고 나서`로 나눠 순서대로 실행합니다.
+  - `유튜브 열어 그리고 화면 읽어줘` → 앱 실행 → 3.5초 뒤 새 화면 읽기
+  - `아래로 내려줘 그리고 확인 눌러줘` → 스크롤 → 누르기
+- 최대 4단계, STOP을 누르면 남은 단계는 실행하지 않습니다.
+- 각 단계는 단일 명령과 똑같은 판정·증거 기록을 남깁니다(`CHAIN` 기록 1건 + 단계별 `CONTROL`).
 
-### 4. 그대로 유지된 것 (v0.2)
-- 인터넷 권한 없음 (오프라인 전용), `QUERY_ALL_PACKAGES`로 설치 앱 전체 동적 발견
-- 금융/결제 앱 이중 차단(인덱스 제외 + 실행 직전 재검증), 이름이 겹치면 실행하지 않고 후보 안내
-- 로컬 두뇌 `LocalBrain` (SQLite `assistant.db`): 할 일·기억·오늘 요약
-- 한국어 명령 해석, 앱 이름 일치(한/영·줄임말·오타), 화면+텍스트+한국어 TTS
-- 블루투스 SCO 오디오 라우팅, Android 12+ 온디바이스 SpeechRecognizer 우선
-- STOP 버튼(STT 취소 + TTS 정지 + SCO 해제), 증거 로그(SQLite + evidence_log.jsonl, SHA-256)
+### 4. 오늘 탭의 접근성 상태 카드
+- 상태 표시: `켜짐 · 연결됨` / `설정 켜짐 · 연결 대기` / `꺼짐`
+- `접근성 설정 열기` 1탭 → `Settings.ACTION_ACCESSIBILITY_SETTINGS`
+- `지금 화면 읽어줘` 1탭 버튼
+- 서비스가 꺼져 있으면 명령 시 켜는 방법(4단계)을 화면과 음성으로 안내합니다.
+
+### 5. 금융·결제 앱 차단 (접근성에서도 동일 규칙)
+- 포그라운드 패키지/앱 이름을 `AppNameMatcher`의 기존 금융 차단 목록으로 검사합니다
+  (카카오뱅크, 토스, KB, 신한, 우리, 하나, 농협, 삼성페이, 카카오페이 …).
+- 금융 앱이 화면에 있으면 **읽기·누르기·스크롤·뒤로·홈 6동작을 모두 거부**하고
+  빈 결과를 돌려줍니다. 화면 글자도 읽지 않고, 노드도 만지지 않습니다.
+- `결제 눌러줘` / `송금 눌러줘`처럼 **누르려는 대상에 금융 단어**가 있어도 거부합니다.
+
+### 6. v0.3 기능 그대로 유지
+- 오프라인 한국어 ML Kit OCR(번들 모델), 4탭 `오늘 · 작업 · 기억 · 백업`
+- 비금융 앱 실행(설치 앱 전체 발견, 금융 앱 이중 차단), 로컬 SQLite 할 일/기억/오늘 요약
+- JSON 전체 백업 + SHA-256 검증, 한국어 TTS, 블루투스 SCO, 온디바이스 STT, STOP, 증거 로그
+
+## 첫 사용 (실기기)
+
+1. Release 자산 `TechNote_DEVICE_TEST_LG_VELVET.apk` 다운로드 → 설치
+2. 앱 실행 → **오늘** 탭 → `접근성 설정 열기`
+3. 설정 → 접근성 → 설치된 서비스(또는 다운로드한 서비스) → **통합 로컬 AI 화면 읽기** 켜기 → 허용
+4. 앱으로 돌아오면 상태가 `켜짐 · 연결됨`으로 바뀝니다
+5. 확인 순서 (권장)
+   - `유튜브 열어 그리고 화면 읽어줘` → 유튜브가 열리고 화면 글자를 읽는지
+   - `아래로 내려줘` → 목록이 넘어가는지
+   - `홈으로` → 홈 화면으로 오는지
+   - 카카오뱅크/토스를 연 상태에서 `화면 읽어줘` → **차단** 안내가 나오는지
+6. 접근성 서비스를 켜지 않아도 사진 OCR·할 일·기억·백업·앱 실행은 그대로 동작합니다.
 
 ## 앱이 요청하는 권한 (최종 APK 실제 값)
 
@@ -85,58 +84,64 @@ v0.2(`0.2.0-unified`)와 **같은 저장소·같은 단일 기준선**을 올린
 | `ACCESS_NETWORK_STATE` | ML Kit 내부 전송 라이브러리가 자동 추가. **연결 상태를 읽는 권한일 뿐 네트워크를 열 수 없음** |
 | `com.technote.governor.step01.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX 자동 추가(앱 내부 리시버 보호) |
 
-`android.permission.INTERNET`은 **없습니다**. 카메라 권한도 요청하지 않습니다
-(기기 카메라 앱에 파일 URI를 넘겨 촬영하는 방식).
+- `android.permission.INTERNET`은 **없습니다** (`aapt dump permissions` 0건).
+- 접근성 서비스는 **권한을 추가로 요청하지 않습니다**: 시스템이
+  `BIND_ACCESSIBILITY_SERVICE`로 바인딩하고, 사용자가 설정에서 켜야만 동작합니다.
+- 카메라 권한도 요청하지 않습니다(기기 카메라 앱에 파일 URI를 넘기는 방식).
 
 ## 명령 예시
 
 ```
+[화면 제어 — 접근성]
+화면 읽어줘 / 지금 화면 읽어줘
+확인 눌러줘 / 설정 버튼 눌러줘 / 좋아요 클릭해줘
+아래로 내려줘 / 위로 올려줘
+뒤로 가기 / 홈으로
+유튜브 열어 그리고 화면 읽어줘        (연쇄 실행)
+
+[사진 글자 읽기 — 오프라인]
 사진 읽기 / 글자 읽기 / 카메라로 글자 읽기 / 갤러리에서 사진 읽기
 백업 / 전체 백업 내보내기
 
+[로컬 두뇌]
 할 일 추가 우유 사기 / 할 일 목록 / 다 했어 / 완료 우유 사기
 기억해 3층 건물 관리비 12월 20일 납부 / 기억 찾아줘 관리비 / 기억 목록
 오늘 요약 / 도움말
+
+[앱 실행 — 금융 앱 제외]
 유튜브 켜줘 / 카톡 열어줘 / 네이버 지도 실행 / 설정 열어 / 알람 보여줘
 ```
-
-## 설치 (실기기)
-
-1. Release 자산 `TechNote_DEVICE_TEST_LG_VELVET.apk` 다운로드
-2. "출처를 알 수 없는 앱 설치" 허용 후 설치 (debug 서명 APK)
-3. 첫 실행 시 마이크 / (Android 12+) 주변 기기 권한 허용
-4. **오늘** 탭에서 `사진 글자 읽기 — 갤러리에서 고르기`로 오류 코드가 찍힌 사진을 골라
-   글자가 화면에 나오고 음성으로 읽히는지 확인
-5. **작업** 탭에서 `완료` 1탭, **기억** 탭에서 검색, **백업** 탭에서 `전체 백업 내보내기` →
-   저장 위치 선택 → `백업 검증 (SHA-256)` 순서로 확인
 
 ## 빌드 · 검증
 
 ```bash
 export JAVA_HOME=/workspace/.toolchain/jdk-17.0.21.1+2
 export GRADLE_USER_HOME=/workspace/.toolchain/gradle-home
-./gradlew clean assembleDebug
-# 산출물: app/build/outputs/apk/debug/app-debug.apk
+./gradlew clean assembleDebug        # APK: app/build/outputs/apk/debug/app-debug.apk
+./gradlew lintDebug                  # 0 errors
+./gradlew testDebugUnitTest          # v0.4 JUnit 13건
 
-# 순수 로직 JVM 검증 (APK에 들어가는 같은 코드)
+# 순수 로직 JVM 검증 (APK에 들어가는 같은 코드) — 215건
 java -cp <kotlin-compiler-embeddable.jar>:<kotlin-stdlib.jar>:<trove4j.jar>:<annotations.jar> \
   org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -classpath <kotlin-stdlib.jar> -d out \
   app/src/main/java/com/technote/governor/step01/AppNameMatcher.kt \
   app/src/main/java/com/technote/governor/step01/BrainCommandParser.kt \
   app/src/main/java/com/technote/governor/step01/FieldCommand.kt \
   app/src/main/java/com/technote/governor/step01/BackupJson.kt \
-  tools/MatcherCheck.kt tools/BrainCommandCheck.kt tools/OcrBackupCheck.kt
-java -cp out:<kotlin-stdlib.jar> com.technote.governor.step01.MatcherCheck
-java -cp out:<kotlin-stdlib.jar> com.technote.governor.step01.BrainCommandCheck
-java -cp out:<kotlin-stdlib.jar> com.technote.governor.step01.OcrBackupCheck sample-backup.json
-# sample-backup.json은 Python json 파서로도 열리고, 해시를 PENDING으로 바꿔 SHA-256을
-# 다시 계산하면 integrity.sha256과 같습니다.
+  app/src/main/java/com/technote/governor/step01/ControlCommand.kt \
+  app/src/main/java/com/technote/governor/step01/UiScreen.kt \
+  tools/MatcherCheck.kt tools/BrainCommandCheck.kt tools/OcrBackupCheck.kt tools/ControlCheck.kt
+for c in MatcherCheck BrainCommandCheck OcrBackupCheck ControlCheck; do
+  java -cp out:<kotlin-stdlib.jar> com.technote.governor.step01.$c
+done
 ```
 
 APK 확인:
 ```bash
 aapt dump badging   app-debug.apk | grep -E "package:|uses-permission|native-code"
-aapt dump permissions app-debug.apk        # INTERNET 없음 확인
+aapt dump permissions app-debug.apk                       # INTERNET 0건
+aapt dump xmltree app-debug.apk AndroidManifest.xml | grep BIND_ACCESSIBILITY_SERVICE
+aapt dump xmltree app-debug.apk res/xml/accessibility_service_config.xml
 apksigner verify --print-certs app-debug.apk
 ```
 
@@ -148,10 +153,10 @@ CI: `.github/workflows/android-build.yml`은 연결된 GitHub App에 `workflows`
 
 ## 실기기 미검증 항목 (UNVERIFIED)
 
-- LG V50 / Galaxy S25·S26 설치·실행
-- **실제 사진에서의 한국어 OCR 정확도** (글자 크기·각도·조명·반사에 따라 다름)
-- 카메라 앱 인텐트·갤러리 선택 동작, 촬영 사진의 회전 보정 결과
-- 기기에서 발견되는 앱 개수와 금융 앱 라벨 분류 결과
-- 실제 Bluetooth 헤드셋(E12, Q36) STT 품질, SCO 라우팅, 기기 TTS 한국어 음성
-- 저장 위치 선택(SAF)에서 제조사 파일 앱별 동작 차이
-- 접근성 기반 타 앱 화면 자동 조작은 포함하지 않았습니다(사용자가 접근성 서비스를 켜야 하는 영역).
+- LG V50 / Galaxy S25·S26 설치·실행, **접근성 서비스 실제 바인딩**(설정에서 켠 뒤 연결되는지)
+- **타 앱 화면 읽기**: 앱별로 노드가 얼마나 노출되는지, 스크롤 컨테이너 인식, 글자 요약 품질
+- **타 앱 버튼 누르기**: 접근성 클릭이 막힌 앱(게임·일부 보안 앱), 좌표 터치 대체 동작
+- 연쇄 실행의 3.5초 대기로 앱이 충분히 뜨는지(기기 성능별 차이)
+- 블루투스 헤드셋(E12, Q36) STT·SCO, 기기 TTS 한국어 음성
+- 실제 사진의 한국어 OCR 정확도, 카메라·갤러리 인텐트, SAF 저장 위치 동작
+- 제조사(삼성/LG) 접근성 설정 화면의 서비스 이름 표기
