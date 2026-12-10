@@ -1,14 +1,41 @@
-# 통합 로컬 AI v0.4 — 화면 읽기 · 앱 제어 · 현장 OCR · 작업 · 기억 · 백업
+# 통합 로컬 AI v0.5 — 하드웨어 자가점검 · 화면 읽기 · 앱 제어 · 현장 OCR · 작업 · 기억 · 백업
 
 `app-debug.apk` → 배포 자산 이름 **TechNote_DEVICE_TEST_LG_VELVET.apk**
-버전: `0.4.0-control` (versionCode 4) · 패키지: `com.technote.governor.step01`
+버전: `0.5.0-hwcheck` (versionCode 5) · 패키지: `com.technote.governor.step01`
 
-v0.3(`0.3.0-field`, `ca7c0d2`)와 **같은 저장소·같은 단일 기준선**을 올린 빌드입니다.
-새로 만든 프로젝트나 복제본이 아니라 `ca7c0d2` 위에 접근성 제어를 더했습니다.
-서명 인증서가 v0.2·v0.3과 같아서(debug, SHA-256 `c0b5a2a9…`) **덮어 설치하면 기존
+v0.4(`0.4.0-control`, `f8186e9`)와 **같은 저장소·같은 단일 기준선**을 올린 빌드입니다.
+새로 만든 프로젝트나 복제본이 아니라 `f8186e9` 위에 하드웨어 자가점검을 더했습니다.
+서명 인증서가 v0.2·v0.3·v0.4와 같아서(debug, SHA-256 `c0b5a2a9…`) **덮어 설치하면 기존
 `assistant.db`(할 일·기억)와 증거 로그가 그대로 남습니다.**
 
-## v0.4에서 새로 구현된 것 — 접근성(AccessibilityService) 화면 읽기·앱 제어
+## v0.5에서 새로 구현된 것 — 🔧 하드웨어 자가점검 (실측)
+
+오늘 탭의 **`전체 하드웨어 점검 실행`** 버튼(또는 "하드웨어 점검해줘") 한 번으로 8개 영역을
+실제 Android API로 측정하고, 항목별 `PASS / FAIL / NEEDS_PERMISSION / UNAVAILABLE`과
+실측값(숫자·모델명·연결 기기명)을 화면에 표시합니다.
+
+| 영역 | 실제 호출 | 표시하는 실측값 |
+|---|---|---|
+| 기기·OS | `Build.*` | 제조사·모델·device·product·hardware, Android 릴리스/API, 보안 패치, ABI(64비트) |
+| 메모리·저장소·배터리 | `ActivityManager.MemoryInfo`, `StatFs`, `ACTION_BATTERY_CHANGED` | 총/가용 RAM MB, lowMemory, 저장소 전체/여유/사용 %, 잔량 %, 충전 상태·전원·온도·건강 |
+| 네트워크(오프라인) | `ConnectivityManager` + `NetworkCapabilities` | Wi-Fi/셀룰러/이더넷/VPN/오프라인, 인터넷 검증 여부 |
+| 오디오·마이크·TTS | `AudioManager.getDevices`, `AudioRecord` 실캡처, `TextToSpeech` | 입출력 장치 목록, 1초 16kHz PCM의 RMS·최대 진폭(디지털 무음이면 FAIL), TTS 초기화·ko-KR 지원·엔진 |
+| 블루투스 | `BluetoothAdapter`, `AudioManager.isBluetoothScoAvailableOffCall` | 켜짐/꺼짐, 페어링 기기 이름·타입(CLASSIC/LE/DUAL)·주소, SCO 가능 여부 |
+| 카메라·OCR | `FEATURE_CAMERA_ANY`, `CameraManager.getCameraIdList()`, ML Kit 한국어 클라이언트 + 번들 모델 자산 | 카메라 대수·전/후면, 한국어 OCR 클라이언트 생성과 `Kore_ctc` 모델이 APK 안에 있는지 |
+| 센서 | `SensorManager` | 전체 센서 개수, 가속도·자이로·지자기·근접·조도·만보계 각각의 이름/제조사/범위 |
+| 앱 제어·접근성 | `QUERY_ALL_PACKAGES` 조회, `TechNoteAccessibilityService.isRunning()` | 실행 가능 앱 수·금융 차단 수, 접근성 `켜짐·연결됨 / 설정 켜짐·연결 대기 / 꺼짐` |
+
+- **가짜 PASS 없음**: 권한이 없으면 `NEEDS_PERMISSION`, 하드웨어가 없거나 OS가 값을 안 주면
+  `UNAVAILABLE`, API가 답했는데 문제면 `FAIL`입니다. 이 판정 규칙은
+  `HardwareCheckUnitTest`(15건)가 검증합니다(예: `UNAVAILABLE`을 `PASS`로 바꾼 JSON은 무결성 검증 실패).
+- **리포트 내보내기**: `리포트 복사`(클립보드 전체 텍스트)와 `JSON 내보내기`
+  (`schema: technote-hwcheck/1`, `counts`, `items[group,id,name,status,value,detail]`,
+  `integrity.sha256`). 내보낸 뒤 다시 읽어 SHA-256이 같은지 화면에 표시합니다.
+  앱 폴더(`files/hwcheck/TechNoteHwCheck_*.json`)에도 같은 파일을 남깁니다.
+- 점검은 워커 스레드에서 실행되며(마이크 1초 + TTS 초기화), 화면·증거 로그
+  (`HWCHECK` 단계)에 결과가 남습니다.
+
+## v0.4에서 구현된 것 — 접근성(AccessibilityService) 화면 읽기·앱 제어
 
 ### 1. `TechNoteAccessibilityService`
 - `AccessibilityService` + `res/xml/accessibility_service_config.xml`
@@ -81,7 +108,7 @@ v0.3(`0.3.0-field`, `ca7c0d2`)와 **같은 저장소·같은 단일 기준선**�
 | `BLUETOOTH`, `BLUETOOTH_ADMIN` (maxSdk 30) | 헤드셋 연결 확인 (Android 11 이하) |
 | `BLUETOOTH_CONNECT` | 헤드셋 확인 (Android 12+) |
 | `QUERY_ALL_PACKAGES` | 설치 앱 전체 발견 |
-| `ACCESS_NETWORK_STATE` | ML Kit 내부 전송 라이브러리가 자동 추가. **연결 상태를 읽는 권한일 뿐 네트워크를 열 수 없음** |
+| `ACCESS_NETWORK_STATE` | v0.5 하드웨어 점검이 Wi-Fi/셀룰러/오프라인 상태를 읽는 용도(정상 권한, 대화상자 없음). **연결 상태를 읽는 권한일 뿐 네트워크를 열 수 없음** |
 | `com.technote.governor.step01.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` | AndroidX 자동 추가(앱 내부 리시버 보호) |
 
 - `android.permission.INTERNET`은 **없습니다** (`aapt dump permissions` 0건).
@@ -92,6 +119,10 @@ v0.3(`0.3.0-field`, `ca7c0d2`)와 **같은 저장소·같은 단일 기준선**�
 ## 명령 예시
 
 ```
+[하드웨어 자가점검 — v0.5]
+하드웨어 점검 / 하드웨어 점검해줘 / 기기 점검해줘 / 하드웨어 진단 / 자가진단
+(오늘 탭의 "전체 하드웨어 점검 실행" 버튼과 같은 동작)
+
 [화면 제어 — 접근성]
 화면 읽어줘 / 지금 화면 읽어줘
 확인 눌러줘 / 설정 버튼 눌러줘 / 좋아요 클릭해줘
@@ -119,7 +150,7 @@ export JAVA_HOME=/workspace/.toolchain/jdk-17.0.21.1+2
 export GRADLE_USER_HOME=/workspace/.toolchain/gradle-home
 ./gradlew clean assembleDebug        # APK: app/build/outputs/apk/debug/app-debug.apk
 ./gradlew lintDebug                  # 0 errors
-./gradlew testDebugUnitTest          # v0.4 JUnit 13건
+./gradlew testDebugUnitTest          # v0.5 JUnit 28건 (기존 13 + 하드웨어 점검 15)
 
 # 순수 로직 JVM 검증 (APK에 들어가는 같은 코드) — 215건
 java -cp <kotlin-compiler-embeddable.jar>:<kotlin-stdlib.jar>:<trove4j.jar>:<annotations.jar> \
@@ -160,3 +191,13 @@ CI: `.github/workflows/android-build.yml`은 연결된 GitHub App에 `workflows`
 - 블루투스 헤드셋(E12, Q36) STT·SCO, 기기 TTS 한국어 음성
 - 실제 사진의 한국어 OCR 정확도, 카메라·갤러리 인텐트, SAF 저장 위치 동작
 - 제조사(삼성/LG) 접근성 설정 화면의 서비스 이름 표기
+
+### v0.5 하드웨어 점검에서 실기기로 확인해야 하는 것
+
+- LG V50에서 마이크 1초 캡처가 `PASS`(RMS>0)로 나오는지, 이어폰/헤드셋 연결 시 입력 장치가 바뀌는지
+- 기기 TTS 엔진(삼성/LG/Google)의 ko-KR 지원 판정과 실제 발화
+- Bluetooth를 켠 상태에서 E12·Q36이 `페어링된 기기`에 이름·타입으로 나오는지
+- 접근성 서비스를 켠 뒤 `접근성 서비스: 켜짐 · 연결됨`으로 바뀌는지
+- `JSON 내보내기` → 문서 폴더 저장 → 다시 읽은 SHA-256 일치 표시
+- 아직 어느 값도 이 환경에서 측정된 것이 아닙니다: 빌드 환경에는 안드로이드 기기가 없어
+  점검 코드는 컴파일·단위 테스트까지만 검증되었습니다(UNVERIFIED).

@@ -14,6 +14,11 @@
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- v0.5 hardware self-check reads the current Wi-Fi / cellular / offline state
+         with ConnectivityManager. ACCESS_NETWORK_STATE is a normal permission (no
+         dialog, no traffic); it still does not grant network access. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Offline-first: no INTERNET permission is requested on purpose.
          v0.3: the Korean OCR model is bundled inside the APK
          (com.google.mlkit:text-recognition-korean:16.0.1 ships

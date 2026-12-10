@@ -11,8 +11,8 @@ android {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0-control"
+        versionCode = 5
+        versionName = "0.5.0-hwcheck"
 
         // The bundled OCR pipeline ships a large native library per ABI. Real
         // phones (LG V50, Galaxy S25/S26) are arm64; 32-bit arm is kept for older

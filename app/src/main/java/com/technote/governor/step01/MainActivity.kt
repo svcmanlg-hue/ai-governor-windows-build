@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,10 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -33,6 +38,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -100,6 +106,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logText: TextView
     private lateinit var accessibilityStatusText: TextView
 
+    private lateinit var runHwCheckButton: Button
+    private lateinit var hwCheckText: TextView
+    private lateinit var copyHwReportButton: Button
+    private lateinit var exportHwReportButton: Button
+
     // ----------------------------------------------------------------- objects
     private lateinit var governor: GovernorEngine
     private lateinit var appController: AppController
@@ -113,6 +124,7 @@ class MainActivity : AppCompatActivity() {
         TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     }
     private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val hwExecutor = Executors.newSingleThreadExecutor()
 
     // ------------------------------------------------------------------- state
     private var recognizer: SpeechRecognizer? = null
@@ -125,6 +137,9 @@ class MainActivity : AppCompatActivity() {
     private var currentMemoryKeyword = ""
     private var cameraUri: Uri? = null
     private var pendingBackupJson: String? = null
+    private var lastHwReport: HardwareReport? = null
+    private var pendingHwJson: String? = null
+    private var hwRunning = false
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -182,6 +197,50 @@ class MainActivity : AppCompatActivity() {
             }
             backupStatusText.append("\n\n$message")
             evidence.record("BACKUP", "백업 문서 저장", if (ok) "ALLOW" else "FAIL", "", message)
+            refreshLogs()
+        }
+
+    /**
+     * v0.5: writes the `technote-hwcheck/1` JSON where the user points, then reads
+     * the written bytes back and compares SHA-256 with the generated document.
+     */
+    private val createHwDocLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            val json = pendingHwJson
+            if (uri == null || json == null) {
+                resultTitle.text = "JSON 내보내기 취소"
+                resultText.text = "저장 위치 선택을 취소했습니다. 앱 폴더에 만든 리포트 파일은 그대로 있습니다."
+                return@registerForActivityResult
+            }
+            val expected = HardwareReport.sha256Hex(json)
+            val written = try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                true
+            } catch (e: Exception) {
+                false
+            }
+            val readBack = if (written) readUriText(uri) else null
+            val actual = readBack?.let { HardwareReport.sha256Hex(it) }
+            val match = actual != null && actual == expected
+            val body = buildString {
+                append("점검 리포트를 JSON(").append(HardwareReport.SCHEMA).append(")으로 내보냈습니다.\n\n")
+                append("위치: ").append(uri).append("\n")
+                append("크기: ").append(json.toByteArray(Charsets.UTF_8).size).append(" bytes\n")
+                append("SHA-256(생성): ").append(expected).append("\n")
+                append("SHA-256(다시 읽음): ").append(actual ?: "읽지 못함").append("\n")
+                append("일치: ").append(if (match) "예" else "아니오")
+            }
+            lastResultClip = body
+            resultTitle.text = if (match) "JSON 내보내기 완료 · SHA-256 일치" else "JSON 내보내기 확인 필요"
+            resultText.text = body
+            evidence.record(
+                "HWCHECK", "점검 리포트 JSON 내보내기",
+                if (match) "ALLOW" else "FAIL", "",
+                "${HardwareReport.suggestedFileName(lastHwReport?.exportedAt ?: "")} · $expected"
+            )
             refreshLogs()
         }
 
@@ -270,6 +329,11 @@ class MainActivity : AppCompatActivity() {
         logText = findViewById(R.id.logText)
         accessibilityStatusText = findViewById(R.id.accessibilityStatusText)
 
+        runHwCheckButton = findViewById(R.id.runHwCheckButton)
+        hwCheckText = findViewById(R.id.hwCheckText)
+        copyHwReportButton = findViewById(R.id.copyHwReportButton)
+        exportHwReportButton = findViewById(R.id.exportHwReportButton)
+
         governor = GovernorEngine(this)
         appController = AppController(applicationContext)
         localBrain = LocalBrain(this)
@@ -308,6 +372,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.copyOcrButton).setOnClickListener { copyOcr() }
         findViewById<Button>(R.id.appListButton).setOnClickListener { showAppList() }
         findViewById<Button>(R.id.rescanAppsButton).setOnClickListener { rescanApps() }
+
+        // 하드웨어 자가점검 (v0.5)
+        runHwCheckButton.setOnClickListener { runHardwareCheck("버튼") }
+        copyHwReportButton.setOnClickListener { copyHwReport() }
+        exportHwReportButton.setOnClickListener { exportHwReport() }
 
         // 작업
         findViewById<Button>(R.id.addTaskButton).setOnClickListener { onAddTask() }
@@ -406,6 +475,7 @@ class MainActivity : AppCompatActivity() {
             // OCR client already closed
         }
         imageExecutor.shutdown()
+        hwExecutor.shutdown()
         tts.shutdown()
         bt.stopSco()
         bt.stopReceiver()
@@ -516,7 +586,16 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // 0-1) v0.3 field commands: photo OCR and backup.
+        // 0-1) v0.5 hardware self-check (button and voice both land here).
+        if (HardwareCommand.matches(command)) {
+            evidence.record("HWCHECK", command, "ALLOW", "", "명령으로 하드웨어 점검 / source=$source")
+            refreshLogs()
+            selectTab(0)
+            runHardwareCheck("명령")
+            return
+        }
+
+        // 0-2) v0.3 field commands: photo OCR and backup.
         val field = FieldCommandParser.parse(command)
         if (field != null) {
             when (field) {
@@ -771,6 +850,193 @@ class MainActivity : AppCompatActivity() {
     private fun refreshTodayTab() {
         todaySummaryText.text = localBrain.todaySummary(evidence.recent(5)).body
         refreshCounters()
+    }
+
+    // ------------------------------------------------------- hardware check
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
+    }
+
+    private fun appVersionCode(): Long = try {
+        PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0))
+    } catch (e: Exception) {
+        0L
+    }
+
+    /**
+     * 1-tap full hardware check. The scan is blocking (1 s microphone capture +
+     * up to 10 s TextToSpeech init), so it runs on [hwExecutor] and only the
+     * finished report comes back to the UI thread.
+     */
+    private fun runHardwareCheck(source: String) {
+        if (hwRunning) {
+            resultText.text = "하드웨어 점검 중입니다. 끝나면 결과가 이 화면에 나옵니다."
+            return
+        }
+        hwRunning = true
+        runHwCheckButton.isEnabled = false
+        runHwCheckButton.text = "점검 중… (마이크 1초 캡처 · TTS 초기화)"
+        hwCheckText.text = "하드웨어 점검 중입니다. 8개 영역을 실제 Android API로 측정합니다. (약 3~10초)"
+        evidence.record("HWCHECK", "하드웨어 전체 점검 시작", "ALLOW", "", "source=$source")
+        refreshLogs()
+        hwExecutor.execute {
+            val started = System.currentTimeMillis()
+            var report: HardwareReport? = null
+            var error: String? = null
+            try {
+                report = HardwareScanner(applicationContext).scan(appVersionName(), appVersionCode())
+            } catch (e: Exception) {
+                error = "${e.javaClass.simpleName}: ${e.message ?: "메시지 없음"}"
+            }
+            val elapsed = System.currentTimeMillis() - started
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                hwRunning = false
+                runHwCheckButton.isEnabled = true
+                runHwCheckButton.text = "전체 하드웨어 점검 실행"
+                val result = report
+                if (result == null) {
+                    hwCheckText.text = "하드웨어 점검 실패: ${error ?: "알 수 없는 오류"}"
+                    resultTitle.text = "하드웨어 점검 실패"
+                    resultText.text = "점검을 끝까지 실행하지 못했습니다.\n\n원인: ${error ?: "알 수 없는 오류"}"
+                    evidence.record("HWCHECK", "하드웨어 전체 점검", "FAIL", "", error ?: "알 수 없는 오류")
+                    refreshLogs()
+                    return@runOnUiThread
+                }
+                lastHwReport = result
+                hwCheckText.text = renderHwReport(result)
+                val summary = result.summary
+                resultTitle.text = "하드웨어 점검 완료 — ${summary.verdict()}"
+                resultText.text = buildString {
+                    append(result.deviceLabel).append(" · ").append(result.androidLabel).append("\n")
+                    append(summary.line()).append("\n\n")
+                    append("소요 ").append(elapsed).append("ms · ").append(result.exportedAt).append("\n")
+                    append("전체 리포트는 아래 '리포트 복사' 또는 'JSON 내보내기(technote-hwcheck/1)'로 꺼낼 수 있습니다.")
+                }
+                lastResultClip = result.toText()
+                tts.speak(result.spokenSummary(), bt.isScoConnected() || bt.isScoAudioOn())
+                evidence.record(
+                    "HWCHECK", "하드웨어 전체 점검",
+                    if (summary.fail == 0 && summary.needsPermission == 0) "ALLOW" else "FAIL",
+                    "",
+                    "${summary.line()} · ${elapsed}ms · source=$source"
+                )
+                refreshLogs()
+            }
+        }
+    }
+
+    private fun renderHwReport(report: HardwareReport): CharSequence {
+        val sb = SpannableStringBuilder()
+        fun colored(text: String, color: Int, bold: Boolean = false) {
+            val start = sb.length
+            sb.append(text)
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (bold) sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        colored("통합 로컬 AI ${report.appVersion} · 하드웨어 자가점검\n", HW_TITLE, true)
+        colored("${report.deviceLabel} · ${report.androidLabel}\n", HW_MUTED)
+        colored("${report.exportedAt}\n\n", HW_MUTED)
+        val summary = report.summary
+        colored("요약: ", HW_TITLE, true)
+        val summaryColor = when {
+            summary.fail > 0 -> HW_FAIL
+            summary.needsPermission > 0 -> HW_NEEDS
+            else -> HW_PASS
+        }
+        colored(summary.line() + "\n", summaryColor, true)
+        colored("판정: ${summary.verdict()}\n", summaryColor)
+        HardwareGroups.ALL.forEach { group ->
+            val groupItems = report.itemsOf(group.id)
+            if (groupItems.isEmpty()) return@forEach
+            sb.append("\n")
+            colored("[${group.name}] ", HW_TITLE, true)
+            colored(report.groupLine(group.id) + "\n", HW_MUTED)
+            groupItems.forEach { item ->
+                colored("  [${item.status.tag}] ", hwStatusColor(item.status), true)
+                sb.append(item.name).append(" — ").append(item.value).append("\n")
+                if (item.detail.isNotBlank()) {
+                    colored("      · " + item.detail.replace("\n", "\n        ") + "\n", HW_HINT)
+                }
+            }
+        }
+        sb.append("\n")
+        colored("PASS=정상 · FAIL=문제 · NEEDS_PERMISSION=권한 필요 · UNAVAILABLE=미탑재·측정 불가\n", HW_HINT)
+        return sb
+    }
+
+    private fun hwStatusColor(status: CheckStatus): Int = when (status) {
+        CheckStatus.PASS -> HW_PASS
+        CheckStatus.FAIL -> HW_FAIL
+        CheckStatus.NEEDS_PERMISSION -> HW_NEEDS
+        CheckStatus.UNAVAILABLE -> HW_UNAVAILABLE
+    }
+
+    private fun copyHwReport() {
+        val report = lastHwReport
+        if (report == null) {
+            resultText.text = "복사할 점검 리포트가 없습니다. 먼저 '전체 하드웨어 점검 실행'을 눌러 주세요."
+            return
+        }
+        val text = report.toText()
+        copyToClipboard("technote-hwcheck", text)
+        lastResultClip = text
+        resultTitle.text = "하드웨어 점검 리포트 복사됨"
+        resultText.text = text
+        evidence.record(
+            "HWCHECK", "점검 리포트 복사", "ALLOW", "",
+            "${report.summary.line()} · sha256 ${HardwareReport.sha256Hex(text).take(16)}"
+        )
+        refreshLogs()
+    }
+
+    private fun exportHwReport() {
+        val report = lastHwReport
+        if (report == null) {
+            resultText.text = "내보낼 점검 리포트가 없습니다. 먼저 '전체 하드웨어 점검 실행'을 눌러 주세요."
+            return
+        }
+        val json = report.toJson()
+        val verified = HardwareReport.verify(json)
+        val name = HardwareReport.suggestedFileName(report.exportedAt)
+        val hash = HardwareReport.sha256Hex(json)
+        val file = File(File(filesDir, "hwcheck").apply { mkdirs() }, name)
+        val savedLocally = try {
+            file.writeText(json, Charsets.UTF_8)
+            true
+        } catch (e: Exception) {
+            false
+        }
+        pendingHwJson = json
+        resultTitle.text = if (verified) "점검 리포트 준비됨" else "점검 리포트 검증 실패"
+        resultText.text = buildString {
+            append("JSON 리포트(").append(HardwareReport.SCHEMA).append(")를 만들었습니다.\n\n")
+            append("파일: ").append(name).append("\n")
+            if (savedLocally) append("앱 폴더: ").append(file.absolutePath).append("\n")
+            append("크기: ").append(json.toByteArray(Charsets.UTF_8).size).append(" bytes\n")
+            append("SHA-256: ").append(hash).append("\n")
+            append("자체 검증(무결성): ").append(if (verified) "통과" else "실패").append("\n\n")
+            append("이제 저장 위치(문서 폴더)를 고르면 같은 파일을 그곳에도 씁니다.")
+        }
+        lastResultClip = resultText.text?.toString().orEmpty()
+        evidence.record(
+            "HWCHECK", "점검 리포트 JSON 생성", if (verified) "ALLOW" else "FAIL", "",
+            "$name · $hash · ${json.toByteArray(Charsets.UTF_8).size}B"
+        )
+        refreshLogs()
+        try {
+            createHwDocLauncher.launch(name)
+        } catch (e: Exception) {
+            resultText.text = "저장 위치 선택을 열지 못했습니다.\n앱 폴더에 저장했습니다: ${file.absolutePath}"
+        }
+    }
+
+    private fun readUriText(uri: Uri): String? = try {
+        contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (e: Exception) {
+        null
     }
 
     // ------------------------------------------------------------------ OCR
@@ -1462,5 +1728,14 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_TAB = "selected_tab"
+
+        // v0.5 hardware report colours (same palette as the rest of the screen).
+        private val HW_TITLE = 0xFF102A14.toInt()
+        private val HW_MUTED = 0xFF555555.toInt()
+        private val HW_HINT = 0xFF7A7A7A.toInt()
+        private val HW_PASS = 0xFF1B5E20.toInt()
+        private val HW_FAIL = 0xFFC62828.toInt()
+        private val HW_NEEDS = 0xFFE65100.toInt()
+        private val HW_UNAVAILABLE = 0xFF546E7A.toInt()
     }
 }

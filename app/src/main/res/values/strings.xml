@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">통합 로컬 AI v0.4</string>
+    <string name="app_name">통합 로컬 AI v0.5</string>
     <string name="accessibility_service_label">통합 로컬 AI 화면 읽기</string>
     <string name="accessibility_service_summary">말로 시키면 지금 화면의 글자를 읽어 주고, 버튼 누르기·스크롤·뒤로·홈을 대신합니다.</string>
     <string name="accessibility_service_description">화면의 글자를 읽어 한국어 음성으로 알려 주고, 말한 이름의 버튼을 누르거나 화면을 넘깁니다. 금융·결제 앱 화면에서는 아무것도 읽거나 누르지 않습니다. 인터넷 권한이 없어 화면 내용은 기기 밖으로 나가지 않습니다.</string>

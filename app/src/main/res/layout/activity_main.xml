@@ -15,7 +15,7 @@
             android:id="@+id/titleText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="통합 로컬 AI v0.4"
+            android:text="통합 로컬 AI v0.5"
             android:textColor="#102A14"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -25,7 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="화면 읽기·앱 제어 · 사진 글자 읽기 · 할 일 · 기억 · 백업 · 화면+텍스트+음성 · 완전 오프라인"
+            android:text="하드웨어 자가점검 · 화면 읽기·앱 제어 · 사진 글자 읽기 · 할 일 · 기억 · 백업 · 화면+텍스트+음성 · 완전 오프라인"
             android:textColor="#5A5A5A"
             android:textSize="12sp" />
 
@@ -230,6 +230,64 @@
                 android:layout_marginTop="4dp"
                 android:text="오늘 요약 새로고침"
                 android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/hwCheckHeaderText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="🔧 하드웨어 자가점검 (실측 · 8개 영역)"
+                android:textColor="#102A14"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/runHwCheckButton"
+                android:layout_width="match_parent"
+                android:layout_height="58dp"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#1B5E20"
+                android:text="전체 하드웨어 점검 실행"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hwCheckText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="#FFFFFF"
+                android:fontFamily="monospace"
+                android:padding="10dp"
+                android:text="버튼을 누르면 기기·OS, 메모리·저장공간·배터리, 네트워크, 오디오·마이크·TTS, 블루투스, 카메라·OCR, 센서, 앱 제어·접근성을 실제 Android API로 측정합니다. (마이크 1초 캡처 포함)"
+                android:textColor="#1A1A1A"
+                android:textIsSelectable="true"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/copyHwReportButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="리포트 복사"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/exportHwReportButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="JSON 내보내기"
+                    android:textSize="12sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/accessibilityHeaderText"
@@ -666,7 +724,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:layout_marginBottom="24dp"
-            android:text="※ OCR은 기기에 내장된 ML Kit 한국어 모델로 처리하며 인터넷 권한이 없습니다. 실기기(LG V50 · Galaxy S25/S26)에서의 글자 인식 정확도·카메라/갤러리 동작·블루투스 음성은 이 APK에서 미검증(UNVERIFIED)입니다."
+            android:text="※ OCR은 기기에 내장된 ML Kit 한국어 모델로 처리하며 인터넷 권한이 없습니다. 하드웨어 점검의 PASS/FAIL은 실기기(LG V50)에서 측정한 값이며, 이 화면에서 나온 값은 그 기기의 현재 상태입니다. 마이크 캡처·TTS·블루투스·접근성은 기기 설정(권한·Bluetooth·접근성)에 따라 NEEDS_PERMISSION/FAIL로 표시됩니다."
             android:textColor="#7A4B00"
             android:textSize="11sp" />
     </LinearLayout>
