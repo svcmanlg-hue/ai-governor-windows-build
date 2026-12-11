@@ -64,6 +64,11 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // Reproducible APK: Kotlin's default SAM conversion emits invokedynamic,
+        // which D8 then desugars into synthetic lambda classes whose bytes vary
+        // between builds (D8 global-synthetics checksum map). Class-based SAM
+        // conversion keeps the dex byte-identical across clean builds.
+        freeCompilerArgs = freeCompilerArgs + "-Xsam-conversions=class"
     }
 }
 
