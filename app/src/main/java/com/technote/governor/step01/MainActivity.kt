@@ -33,6 +33,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -127,6 +128,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var routineItemsInput: EditText
     private lateinit var briefingText: TextView
 
+    // v0.7 VoiceOS HUD (말로만 쓰는 화면 · 큰 글씨 자막)
+    private lateinit var hudStatusText: TextView
+    private lateinit var hudEngineText: TextView
+    private lateinit var hudHeardText: TextView
+    private lateinit var hudResultText: TextView
+    private lateinit var hudNextText: TextView
+    private lateinit var hudMicButton: Button
+    private lateinit var hudStopButton: Button
+    private lateinit var hudTtsButton: Button
+    private lateinit var hudModeButton: Button
+    private lateinit var mainContent: View
+
     // ----------------------------------------------------------------- objects
     private lateinit var governor: GovernorEngine
     private lateinit var appController: AppController
@@ -136,6 +149,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tts: TtsSpeaker
     private lateinit var backupManager: BackupManager
     private lateinit var lifeOs: LifeAssistantEngine
+
+    /** v0.7 폰 내장 한국어 인식 (Vosk + 내장 모델). 준비되지 않으면 구글 음성인식이 폴백. */
+    private lateinit var voice: VoskSpeechEngine
+
+    /** v0.7 음성 루프 상태(대기/듣는 중/실행 중/완료/중단) — 화면과 음성이 같은 값을 본다. */
+    private val voiceLoop = VoiceLoop()
 
     /** v0.6 safety state machine; STOP interrupts TTS / chain / accessibility. */
     private val stateMachine = GovernorStateMachine { reason -> interruptEverything(reason) }
@@ -167,6 +186,11 @@ class MainActivity : AppCompatActivity() {
     private var chainSummary = "증거 체인: 무결성 검사 전"
     private var pendingHwJson: String? = null
     private var hwRunning = false
+
+    // v0.7 음성 중심 상태
+    private var ttsEnabled = true
+    private var hudExpanded = false
+    private var nextActionHint = ""
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -291,6 +315,8 @@ class MainActivity : AppCompatActivity() {
             resultTitle.text = "음성인식 오류"
             resultText.text = "음성인식 오류: $msg (code=$error)\n\n텍스트 입력으로 같은 명령을 실행할 수 있습니다."
             evidence.record("VOICE", "", "FAIL", "", "STT 오류: $msg (code=$error)")
+            voiceLoop.notHeard("음성인식 오류: $msg — 🎤 말하기를 다시 누르거나 글로 입력하세요.")
+            updateHud()
             refreshLogs()
         }
 
@@ -312,7 +338,11 @@ class MainActivity : AppCompatActivity() {
         override fun onPartialResults(partialResults: Bundle?) {
             val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()?.trim()
-            if (!partial.isNullOrEmpty()) resultText.text = "인식 중: $partial"
+            if (!partial.isNullOrEmpty()) {
+                resultText.text = "인식 중: $partial"
+                voiceLoop.updatePartial(partial)
+                updateHud()
+            }
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -380,6 +410,17 @@ class MainActivity : AppCompatActivity() {
         routineItemsInput = findViewById(R.id.routineItemsInput)
         briefingText = findViewById(R.id.briefingText)
 
+        hudStatusText = findViewById(R.id.hudStatusText)
+        hudEngineText = findViewById(R.id.hudEngineText)
+        hudHeardText = findViewById(R.id.hudHeardText)
+        hudResultText = findViewById(R.id.hudResultText)
+        hudNextText = findViewById(R.id.hudNextText)
+        hudMicButton = findViewById(R.id.hudMicButton)
+        hudStopButton = findViewById(R.id.hudStopButton)
+        hudTtsButton = findViewById(R.id.hudTtsButton)
+        hudModeButton = findViewById(R.id.hudModeButton)
+        mainContent = findViewById(R.id.mainContent)
+
         governor = GovernorEngine(this)
         appController = AppController(applicationContext)
         localBrain = LocalBrain(this)
@@ -393,6 +434,35 @@ class MainActivity : AppCompatActivity() {
         tts.onStatusChanged = { refreshStatus() }
         bt.start()
         tts.init()
+
+        // v0.7: 음성 안내 토글 값은 기기에 남긴다.
+        ttsEnabled = getSharedPreferences(PREFS_VOICE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_TTS_ENABLED, true)
+        voice = VoskSpeechEngine(applicationContext)
+        voice.onStatus = { _, _ -> runOnUiThread { updateHud() } }
+        voice.onPartial = { text -> runOnUiThread { voiceLoop.updatePartial(text); updateHud() } }
+        voice.onResult = { text -> runOnUiThread { onVoiceResult(text) } }
+        voice.onError = { message -> runOnUiThread { onVoiceError(message) } }
+        voice.prepareAsync()
+
+        hudMicButton.setOnClickListener { onHudMic() }
+        hudStopButton.setOnClickListener {
+            voice.cancel()
+            stopEverything("STOP 버튼 (음성 화면)")
+        }
+        hudTtsButton.setOnClickListener { toggleTts() }
+        hudModeButton.setOnClickListener { setHudExpanded(!hudExpanded) }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (hudExpanded) {
+                    setHudExpanded(false)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+        updateHud()
 
         logText.text = "(기록 없음)"
 
@@ -551,6 +621,7 @@ class MainActivity : AppCompatActivity() {
         }
         imageExecutor.shutdown()
         hwExecutor.shutdown()
+        voice.release()
         tts.shutdown()
         bt.stopSco()
         bt.stopReceiver()
@@ -624,13 +695,55 @@ class MainActivity : AppCompatActivity() {
      * Every step goes through the same routing and evidence log as a single command.
      */
     private fun runCommand(raw: String, source: String) {
-        val command = raw.trim()
+        var command = raw.trim()
         if (command.isEmpty()) return
 
         // v0.6 STOP words: "멈춰/취소/중단" stop TTS, the chain and screen actions now.
         if (StopWords.isStop(command)) {
             stopEverything("말로 STOP: \"$command\"")
             return
+        }
+
+        // v0.7 입으로만 쓰는 명령: 지금 뭐야 / 다시 말해줘 / 오늘 뭐해 / 자막 크게.
+        // 기존 라우터가 모르는 말만 여기서 받고, 나머지는 그대로 흘려보낸다.
+        val intent = VoiceCommandMatcher.match(command)
+        val canonical = if (intent is VoiceIntent.Run) intent.command else command
+        voiceLoop.heard(canonical)
+        updateHud()
+        if (intent != null) {
+            evidence.record(
+                "VOICE", command, "ALLOW", VoiceCommandMatcher.canonical(intent),
+                "v0.7 음성 명령 / source=$source"
+            )
+            when (intent) {
+                VoiceIntent.Repeat -> {
+                    repeatLast()
+                    return
+                }
+
+                VoiceIntent.Status -> {
+                    speakStatus()
+                    return
+                }
+
+                VoiceIntent.HudFull -> {
+                    setHudExpanded(true)
+                    present(
+                        "자막만 크게",
+                        "큰 글씨 자막만 남겼습니다. 말로 계속 쓰면 됩니다.\n되돌리려면 \"화면 원래대로\"라고 말하세요.",
+                        "자막만 크게 보여 드립니다."
+                    )
+                    return
+                }
+
+                VoiceIntent.HudCompact -> {
+                    setHudExpanded(false)
+                    present("전체 화면", "원래 화면으로 돌아왔습니다.", "원래 화면으로 돌아왔습니다.")
+                    return
+                }
+
+                is VoiceIntent.Run -> command = intent.command
+            }
         }
 
         stopped = false
@@ -999,12 +1112,206 @@ class MainActivity : AppCompatActivity() {
         resultTitle.text = title
         resultText.text = body
         val scoActive = bt.isScoConnected() || bt.isScoAudioOn()
-        tts.speak(spoken, scoActive)   // Korean TTS via speaker / A2DP / SCO
-        if (scoActive) {
-            handler.postDelayed({
-                if (!listening) bt.stopSco()
-            }, 6000L)
+        if (ttsEnabled) {
+            tts.speak(spoken, scoActive)   // Korean TTS via speaker / A2DP / SCO
+            if (scoActive) {
+                handler.postDelayed({
+                    if (!listening) bt.stopSco()
+                }, 6000L)
+            }
+        } else {
+            // 작동음 OFF: 화면 글씨로만 알린다 (무음 모드에서도 결과는 보인다).
+            tts.stop()
         }
+        nextActionHint = computeNextAction()
+        voiceLoop.finished(title, body, nextActionHint)
+        updateHud()
+    }
+
+    // ------------------------------------------------------- v0.7 voice OS
+    private fun onHudMic() {
+        if (voiceLoop.isListening || listening) {
+            if (voice.isListening()) voice.cancel()
+            try {
+                recognizer?.cancel()
+            } catch (e: Exception) {
+                // 청취 중인 인식기 없음
+            }
+            listening = false
+            bt.stopSco()
+            voiceLoop.standby()
+            updateMicButton()
+            updateHud()
+            return
+        }
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            requestPermissionsIfNeeded()
+            voiceLoop.notHeard("마이크 권한을 먼저 허용해야 합니다. 허용한 뒤 🎤 말하기를 누르세요.")
+            updateHud()
+            return
+        }
+        stopped = false
+        if (voice.isReady()) {
+            // 블루투스 헤드셋(E12·Q36·AI 안경) 마이크를 먼저 올리고, 올라온 뒤 녹음 시작.
+            bt.startSco()
+            voiceLoop.beginListening("폰 내장 Vosk")
+            updateHud()
+            handler.postDelayed({
+                if (!stopped && voiceLoop.isListening) {
+                    if (!voice.startListening()) {
+                        voiceLoop.notHeard("마이크를 열지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
+                        updateHud()
+                    }
+                }
+            }, 600L)
+        } else {
+            // 모델 준비 중이거나 실패: 기기에 구글 오프라인 음성팩이 있을 때만 보조 폴백.
+            voiceLoop.beginListening("구글 음성인식 폴백")
+            updateHud()
+            onMic()
+        }
+    }
+
+    private fun onVoiceResult(text: String) {
+        bt.stopSco()
+        if (stopped) return
+        if (text.isBlank()) {
+            voiceLoop.notHeard("목소리를 알아듣지 못했습니다. 🎤 말하기를 누르고 천천히 말해 주세요.")
+            evidence.record("VOICE", "", "FAIL", "", "Vosk 오프라인 인식: 빈 결과")
+            refreshLogs()
+            updateHud()
+            return
+        }
+        evidence.record("VOICE", text, "ALLOW", "VOSK", "폰 내장 오프라인 인식 (인터넷 0)")
+        commandInput.setText(text)
+        runCommand(text, "VOICE")
+        updateHud()
+    }
+
+    private fun onVoiceError(message: String) {
+        bt.stopSco()
+        if (stopped) return
+        voiceLoop.notHeard(message)
+        evidence.record("VOICE", "", "FAIL", "", "Vosk: $message")
+        refreshLogs()
+        updateHud()
+    }
+
+    /** 다음 할 일 1개: 열린 할 일 → 오늘 남은 루틴 → 안내 문장. */
+    private fun computeNextAction(): String {
+        val tasks = try {
+            localBrain.pendingTasks().map { it.content }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val routines = try {
+            val today = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date())
+            lifeOs.routines().filter { it.lastDoneDay != today }.map { it.name }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return SubtitleHud.nextAction(tasks, routines)
+    }
+
+    private fun updateHud() {
+        if (!::hudStatusText.isInitialized || !::voice.isInitialized) return
+        val state = voiceLoop.state
+        hudStatusText.text = SubtitleHud.statusLine(state.phase, voice.engineLabel())
+        hudStatusText.setTextColor(
+            when (state.phase) {
+                VoicePhase.LISTENING -> Color.parseColor("#00E676")
+                VoicePhase.RUNNING -> Color.parseColor("#FFD600")
+                VoicePhase.DONE -> Color.parseColor("#40C4FF")
+                VoicePhase.STOPPED -> Color.parseColor("#FF5252")
+                VoicePhase.IDLE -> Color.parseColor("#B0BEC5")
+            }
+        )
+        val card = SubtitleHud.card(
+            state.heard,
+            state.resultTitle,
+            state.result,
+            state.nextAction.ifBlank { nextActionHint }
+        )
+        hudHeardText.text = card.heard
+        hudResultText.text = card.result
+        hudNextText.text = card.nextAction
+        val active = voiceLoop.isListening || listening
+        hudMicButton.text = if (active) "⏹ 그만 듣기" else "🎤 말하기"
+        hudMicButton.backgroundTintList = ColorStateList.valueOf(
+            Color.parseColor(if (active) "#FF6F00" else "#00C853")
+        )
+        hudTtsButton.text = if (ttsEnabled) "🔊 소리 ON" else "🔇 소리 OFF"
+        hudTtsButton.backgroundTintList = ColorStateList.valueOf(
+            Color.parseColor(if (ttsEnabled) "#1B5E20" else "#455A64")
+        )
+        hudModeButton.text = if (hudExpanded) "전체 화면" else "자막만 크게"
+        hudEngineText.text = SubtitleHud.clip(
+            "음성 엔진: " + voice.engineLabel() + (if (voice.statusText.isNotBlank() && !voice.isReady()) " · " + voice.statusText else ""),
+            150
+        )
+    }
+
+    private fun toggleTts() {
+        ttsEnabled = !ttsEnabled
+        getSharedPreferences(PREFS_VOICE, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_TTS_ENABLED, ttsEnabled)
+            .apply()
+        if (!ttsEnabled) tts.stop()
+        evidence.record(
+            "VOICE", "작동음 " + (if (ttsEnabled) "ON" else "OFF"), "ALLOW", "",
+            "음성 안내 토글 (화면 글씨는 그대로)"
+        )
+        updateHud()
+        refreshLogs()
+        if (ttsEnabled) {
+            tts.speak("음성 안내를 켰습니다.", bt.isScoConnected() || bt.isScoAudioOn())
+        }
+    }
+
+    private fun setHudExpanded(expanded: Boolean) {
+        hudExpanded = expanded
+        mainContent.visibility = if (expanded) View.GONE else View.VISIBLE
+        hudStatusText.textSize = if (expanded) 30f else 24f
+        hudHeardText.textSize = if (expanded) 34f else 26f
+        hudResultText.textSize = if (expanded) 34f else 26f
+        hudNextText.textSize = if (expanded) 30f else 22f
+        updateHud()
+    }
+
+    /** "다시 말해줘": 마지막으로 들려준 문장을 그대로 다시 읽는다. */
+    private fun repeatLast() {
+        var text = tts.lastSpokenText()
+        if (text.isBlank()) text = lastResultClip.replace(Regex("\\s+"), " ").trim()
+        if (text.isBlank()) {
+            present(
+                "다시 말해줄 내용이 없습니다",
+                "아직 실행한 명령이 없습니다. 🎤 말하기를 누르고 말해 보세요.",
+                "다시 말해줄 내용이 없습니다. 말하기 버튼을 누르고 말해 보세요."
+            )
+            return
+        }
+        val spoken = text.take(700)
+        present("다시 말해줘", "방금 결과를 다시 읽습니다.\n\n$spoken", spoken)
+    }
+
+    /** "지금 뭐야": 상태·엔진·작동음·마지막 결과·다음 할 일을 한 번에 들려준다. */
+    private fun speakStatus() {
+        val state = voiceLoop.state
+        val body = buildString {
+            append("상태: ").append(state.phase.label).append('\n')
+            append("음성 엔진: ").append(voice.engineLabel()).append('\n')
+            append("작동음: ").append(if (ttsEnabled) "켜짐" else "꺼짐").append('\n')
+            append("마지막으로 들은 말: ").append(state.heard.ifBlank { "없음" }).append('\n')
+            append("마지막 결과: ").append(state.resultTitle.ifBlank { "없음" }).append('\n')
+            append("다음 할 일: ").append(nextActionHint.ifBlank { SubtitleHud.defaultNextHint() }).append('\n')
+            append("오디오: ").append(bt.stateText()).append('\n')
+            append("증거: ").append(chainSummary)
+        }
+        present(
+            "지금 상황",
+            body,
+            SubtitleHud.statusSpoken(state.phase, state.heard, state.resultTitle, nextActionHint)
+        )
     }
 
     private fun copyResult() {
@@ -1026,6 +1333,7 @@ class MainActivity : AppCompatActivity() {
         listening = false
         awaitingUserInput = false
         chainTail = emptyList()
+        if (::voice.isInitialized) voice.cancel()
         try {
             recognizer?.cancel()
         } catch (e: Exception) {
@@ -1038,7 +1346,9 @@ class MainActivity : AppCompatActivity() {
             // service not bound
         }
         bt.stopSco()
+        voiceLoop.stopped(reason)
         updateMicButton()
+        updateHud()
     }
 
     private fun stopEverything(reason: String) {
@@ -2278,6 +2588,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_TAB = "selected_tab"
+        private const val PREFS_VOICE = "voiceos"
+        private const val KEY_TTS_ENABLED = "tts_enabled"
 
         // v0.5 hardware report colours (same palette as the rest of the screen).
         private val HW_TITLE = 0xFF102A14.toInt()

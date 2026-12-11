@@ -264,3 +264,58 @@ CI: `.github/workflows/android-build.yml`은 연결된 GitHub App에 `workflows`
 - `JSON 내보내기` → 문서 폴더 저장 → 다시 읽은 SHA-256 일치 표시
 - 아직 어느 값도 이 환경에서 측정된 것이 아닙니다: 빌드 환경에는 안드로이드 기기가 없어
   점검 코드는 컴파일·단위 테스트까지만 검증되었습니다(UNVERIFIED).
+
+---
+
+## v0.7.0-voiceos — 폰 안에서만 말로 알아듣고 소리로 답하는 버전
+
+목표: **인터넷도 구글 음성팩도 없이**, 글씨를 읽기 힘든 상태에서도 입으로 말만 하면
+모든 기능을 쓰고, 결과는 블루투스/글래스 음성으로 듣고, 외부 모니터·XREAL 안경에는
+큰 글씨 자막으로 보이는 것.
+
+### 바뀐 것
+- **폰 내장 오프라인 한국어 인식 (`org.vosk` + `vosk-model-small-ko-0.22`)**
+  - `com.alphacephei:vosk-android:0.3.47` + `net.java.dev.jna:jna:5.13.0@aar`
+  - 모델은 저장소의 `model/vosk-model-small-ko-0.22.zip`(86,914,329 bytes)을 빌드 시
+    `unpackVoskModel` 태스크가 `assets/vosk-ko`로 풀어 APK에 넣습니다. 폰에서는 아무것도
+    내려받지 않습니다 (`INTERNET` 권한 0건 유지).
+  - 첫 실행 때 APK 자산(264,364,749 bytes / 16개 파일)을 앱 전용 저장소(`files/vosk-ko`)로
+    한 번 복사하고, `vosk-ko.uuid` 마커로 다시 복사하지 않습니다.
+  - 16 kHz 모노 PCM 을 `AudioRecord`(VOICE_RECOGNITION, 실패 시 MIC)로 직접 읽어
+    `Recognizer.acceptWaveForm` 에 넣습니다. 말이 끝나고 1.2초 조용하면 그 문장을 확정합니다.
+  - 엔진이 준비되지 않았을 때만 기기의 구글 음성인식(오프라인 팩이 있는 경우)이 보조 폴백입니다.
+- **음성 중심 화면 (VoiceOS HUD)** — 화면 맨 위에
+  `상태(대기/듣는 중/실행 중/완료/중단)` · `🎤 말하기`(116dp, 30sp) · `■ STOP` ·
+  `🔊 소리 ON/OFF` · `자막만 크게` · 검은 배경 고대비 카드
+  `방금 들은 말 → 실행 결과 → 다음 할 일 1개`.
+  `자막만 크게`는 기존 6탭 화면을 숨기고 자막 카드만 남깁니다(모니터·글래스용).
+- **새 음성 명령** — `지금 뭐야`, `다시 말해줘`, `다시 읽어줘`, `오늘 뭐해`,
+  `자막만 크게`, `원래대로`. 기존 `화면 읽어줘 / 사진 읽어줘 / 멈춰` 등은 그대로입니다.
+- `versionCode 7`, `versionName 0.7.0-voiceos`, 앱 이름 `통합 로컬 AI v0.7`,
+  debug 서명 유지(v0.2~v0.6과 동일 키 → 덮어 설치 시 assistant.db / evidence.db / lifeos.db 보존).
+
+### 빌드
+```
+./gradlew clean assembleDebug     # unpackVoskModel → assets/vosk-ko → APK
+./gradlew lintDebug               # 0 errors
+./gradlew testDebugUnitTest       # VoiceOsUnitTest 포함
+```
+APK는 약 136 MB 입니다(모델 264 MB를 deflate 한 자산 + arm64/armeabi-v7a libvosk·JNA).
+
+모델 zip(87 MB)은 저장소에 커밋하지 않았습니다. 풀린 `graph/HCLr.fst`(181 MB)가 GitHub
+파일당 100 MB 제한을 넘고, 87 MB zip 한 덩어리 push는 이 환경에서 `HTTP 413`으로 거부됩니다.
+새로 clone한 뒤 **한 번** 받아 두면 됩니다:
+
+```
+tools/fetch-vosk-model.sh     # 내려받고 SHA-256 확인 (eea36124…d989)
+./gradlew clean assembleDebug
+```
+
+자세한 내용은 `model/README.md`. APK 안에는 모델이 들어가므로 폰에서는 내려받지 않습니다.
+
+### v0.7에서 실기기로 확인해야 하는 것 (UNVERIFIED)
+- 실제 한국어 발화 인식률(조용한 실내/현장 소음), 첫 실행 모델 복사 시간과 저장 공간 여유
+- E12·Q36·AI 안경 **SCO 마이크로 말했을 때** Vosk 가 받아쓰는지, SCO 연결 대기 600 ms가 충분한지
+- 외부 모니터/XREAL 안경에서 자막 카드 크기·대비가 실제로 읽히는지
+- `지금 뭐야 / 다시 말해줘 / 오늘 뭐해`의 TTS 응답과 STOP 즉시 중단
+- 264 MB 복사 중 앱을 닫았을 때 다음 실행에서 이어서/처음부터 설치되는지
