@@ -45,7 +45,11 @@ class BackupManager(private val context: Context) {
         "0.0.0" to 0L
     }
 
-    fun buildJson(brain: LocalBrain, evidence: EvidenceLogger): Pair<String, String> {
+    fun buildJson(
+        brain: LocalBrain,
+        evidence: EvidenceLogger,
+        routines: List<BackupRoutine> = emptyList()
+    ): Pair<String, String> {
         val exportedAt = isoNow()
         val (versionName, versionCode) = appInfo()
         val tasks = brain.allTasks().map {
@@ -57,19 +61,23 @@ class BackupManager(private val context: Context) {
         val records = evidence.recent(5000).map {
             BackupEvidence(
                 it.id, it.timestamp, it.stage, it.command, it.decision,
-                it.targetPackage, it.result, it.sha256, it.device
+                it.targetPackage, it.result, it.sha256, it.device, it.prevSha256
             )
         }
         val json = BackupJson.build(
             versionName, versionCode, context.packageName, deviceLabel(), exportedAt,
-            tasks, memories, records
+            tasks, memories, records, routines
         )
         return json to exportedAt
     }
 
     /** Writes the file next to the app and remembers its hash for later verification. */
-    fun export(brain: LocalBrain, evidence: EvidenceLogger): BackupResult? = try {
-        val (json, exportedAt) = buildJson(brain, evidence)
+    fun export(
+        brain: LocalBrain,
+        evidence: EvidenceLogger,
+        routines: List<BackupRoutine> = emptyList()
+    ): BackupResult? = try {
+        val (json, exportedAt) = buildJson(brain, evidence, routines)
         val name = BackupJson.suggestedFileName(exportedAt)
         val file = File(folder(), name)
         file.writeText(json, Charsets.UTF_8)

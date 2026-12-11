@@ -1,3 +1,57 @@
+## 통합 로컬 AI v0.6 — `0.6.0-lifeos` (debug APK)
+
+### 다운로드
+- `TechNote_DEVICE_TEST_LG_VELVET.apk` (debug 서명, versionCode 6)
+- `SHA256SUMS.txt` (APK 해시)
+
+### v0.6에서 새로 된 것
+- **안전 상태기계 (`GovernorStateMachine`)** — 모든 명령이 `IDLE → LOCKED → EVIDENCE →
+  VALIDATE → IDLE`을 코드로 통과합니다. 순서를 건너뛴 전이는 거부·기록되고, 검증하지 않은
+  결과는 성공으로 표시하지 않습니다.
+- **STOP 즉시 중단** — 버튼 또는 `멈춰 / 취소 / 중단 / 그만 / 정지 / stop`으로 음성인식·TTS·
+  연쇄 실행의 남은 단계·접근성 화면 동작·블루투스 SCO를 한 번에 멈춥니다. STOP은 세대를 올려
+  이미 예약된 단계가 실행되지 않게 합니다.
+- **해시체인 증거 로그 (`EvidenceChain` + `EvidenceLogger`)** — 각 기록이 이전 기록의
+  `prev_sha256`을 이어받습니다. `백업 탭 → 무결성 검사`가 전체 체인을 다시 계산해 첫 불일치
+  지점(#id)을 알려 줍니다. v0.5 이전 기록은 예전 방식 기록별 해시로 함께 검증합니다.
+- **LG 오류코드 오프라인 사전 27종** — 세탁기·건조기·워시타워 `OE, IE, UE, dE, dE1, dE2, LE,
+  FE, PE, tE, CL, CE, E1, E3`, 에어컨 `CH01, CH02, CH05, CH10, CH21, CH38, CH61`, 냉장고
+  `Er FF, Er dH, Er CO, Er rS, Er FS, Er IF`. 코드마다 원인 요약 + 현장 점검 순서.
+- **명판/에러 OCR → 5줄 표준 보고서** — `[1. 모델] [2. 에러/증상] [3. 예상원인]
+  [4. 점검순서] [5. 조치메모]`를 자동 생성하고 클립보드 복사·기억 DB(5줄보고) 저장·음성 안내를
+  한 번에 처리합니다. `사진 읽고 5줄 정리해서 기억해` 한마디로도 됩니다.
+- **생활·기억·루틴 엔진 (`LifeAssistantEngine`)** — 아침/출근/현장/약복용/저녁 루틴 등록·1탭
+  완료, `오늘 브리핑해줘`(루틴·할 일·기억·현장 기록·안전 상태를 화면+음성), 부분일치·동의어·
+  유사 철자 기억 검색.
+- **연쇄 제어 8단계** — `~하고/~고` 복합 명령을 순차 실행하고 단계마다 증거를 남깁니다.
+- **6탭 화면** — `오늘 · 작업 · 기억 · 백업 · 현장 · 루틴`.
+- 앱 이름 `통합 로컬 AI v0.6`, versionCode 6 / versionName `0.6.0-lifeos`,
+  minSdk 26 / targetSdk 34, **INTERNET 권한 0건**, v0.5와 같은 debug 서명(덮어 설치 시 DB 보존).
+
+### 그대로 유지된 것 (v0.1~v0.5)
+- 오프라인 음성/텍스트 명령, 비금융 앱 실행, SQLite 두뇌(할 일·기억·오늘 요약)
+- ML Kit 한국어 OCR(번들 모델), 접근성 화면 읽기/누르기/스크롤/뒤로/홈
+- 8영역 하드웨어 자가점검(실측 PASS/FAIL/NEEDS_PERMISSION/UNAVAILABLE)
+- JSON 전체 백업 + SHA-256 검증, 화면+텍스트+한국어 TTS, 블루투스 SCO, 온디바이스 STT
+- 금융·결제 앱 차단(실행·접근성 모두)
+
+### 검증 상태 (NO VERIFY → NO PASS)
+PASS (이 환경에서 실제 실행)
+- `./gradlew clean assembleDebug` → BUILD SUCCESSFUL
+- `./gradlew lintDebug` → **0 errors**
+- `./gradlew testDebugUnitTest` → **59/59 통과** (v0.4~v0.5 28 + v0.6 LifeOsUnitTest 31)
+- APK: versionCode 6 / `0.6.0-lifeos` / 앱 이름 `통합 로컬 AI v0.6`,
+  `aapt dump permissions` **INTERNET 0건**, debug 서명 SHA-256 `c0b5a2a9…` (v0.5와 동일)
+- 푸시 후 새 디렉터리 재클론 → 클린 빌드 APK 바이트/SHA-256 일치
+- GitHub Release 업로드 후 재다운로드 SHA-256 검증
+
+UNVERIFIED (LG VELVET 실기기 필요)
+- 상태기계·STOP의 실제 발화/TTS/연쇄 중 즉시 중단, 해시체인 무결성 검사 실기기 결과
+- 실제 명판 사진 OCR 품질과 모델명 추출, 오류코드 사전의 모델별 정확성
+- lifeos.db 루틴 시드·1탭 완료·날짜 전환, 6탭 스크롤, 8단계 연쇄 대기 시간
+
+---
+
 ## 통합 로컬 AI v0.5 — `0.5.0-hwcheck` (debug APK)
 
 ### 다운로드

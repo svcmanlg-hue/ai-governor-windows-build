@@ -7,7 +7,6 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,7 +20,8 @@ data class EvidenceRecord(
     val targetPackage: String,
     val result: String,
     val sha256: String,
-    val device: String
+    val device: String,
+    val prevSha256: String = ""
 )
 
 /**
@@ -29,9 +29,12 @@ data class EvidenceRecord(
  *  1) SQLite table `evidence` (in-app list) and
  *  2) append-only `files/evidence_log.jsonl` (portable, hash-verifiable).
  *
- * Each record carries a SHA-256 over (timestamp, stage, command, decision,
- * target package, result, device), so a single line can be re-hashed to prove
- * it was not edited after the fact.
+ * v0.6: each record carries
+ *  - `prev_sha256` — the previous record's hash (or [EvidenceChain.GENESIS]),
+ *  - `sha256`      — SHA-256 over (prev + fields), i.e. a hash chain.
+ * [verifyChain] recomputes the whole chain and reports the first broken link.
+ * Rows written by v0.5 (blank prev) are still verified with the old per-record
+ * hash, so upgrading the APK keeps the existing DB readable.
  */
 class EvidenceLogger(context: Context) {
 
@@ -39,7 +42,7 @@ class EvidenceLogger(context: Context) {
     private val helper = DbHelper(appContext)
     private val jsonlFile: File = File(appContext.filesDir, "evidence_log.jsonl")
 
-    private class DbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "evidence.db", null, 1) {
+    private class DbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "evidence.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE evidence (" +
@@ -51,13 +54,16 @@ class EvidenceLogger(context: Context) {
                     "target_package TEXT NOT NULL," +
                     "result TEXT NOT NULL," +
                     "sha256 TEXT NOT NULL," +
-                    "device TEXT NOT NULL)"
+                    "device TEXT NOT NULL," +
+                    "prev_sha256 TEXT NOT NULL DEFAULT '')"
             )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS evidence")
-            onCreate(db)
+            if (oldVersion < 2) {
+                // Keep v0.5 rows: they simply have no chain link yet.
+                db.execSQL("ALTER TABLE evidence ADD COLUMN prev_sha256 TEXT NOT NULL DEFAULT ''")
+            }
         }
     }
 
@@ -70,7 +76,10 @@ class EvidenceLogger(context: Context) {
     ): EvidenceRecord {
         val ts = timestamp()
         val device = deviceLabel()
-        val hash = sha256(listOf(ts, stage, command, decision, targetPackage, result, device).joinToString(SEP))
+        val prev = lastSha() ?: EvidenceChain.GENESIS
+        val hash = EvidenceChain.chainHash(
+            prev, ts, stage, command, decision, targetPackage, result, device
+        )
         val values = ContentValues().apply {
             put("ts", ts)
             put("stage", stage)
@@ -80,15 +89,24 @@ class EvidenceLogger(context: Context) {
             put("result", result)
             put("sha256", hash)
             put("device", device)
+            put("prev_sha256", prev)
         }
         val id = try {
             helper.writableDatabase.insert("evidence", null, values)
         } catch (e: Exception) {
             -1L
         }
-        val rec = EvidenceRecord(id, ts, stage, command, decision, targetPackage, result, hash, device)
+        val rec = EvidenceRecord(id, ts, stage, command, decision, targetPackage, result, hash, device, prev)
         appendJsonl(rec)
         return rec
+    }
+
+    private fun lastSha(): String? = try {
+        helper.readableDatabase.rawQuery(
+            "SELECT sha256 FROM evidence ORDER BY id DESC LIMIT 1", null
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } catch (e: Exception) {
+        null
     }
 
     private fun appendJsonl(rec: EvidenceRecord) {
@@ -103,33 +121,21 @@ class EvidenceLogger(context: Context) {
             obj.put("result", rec.result)
             obj.put("sha256", rec.sha256)
             obj.put("device", rec.device)
+            obj.put("prev_sha256", rec.prevSha256)
             jsonlFile.appendText(obj.toString() + "\n")
         } catch (e: Exception) {
             // the SQLite row is still the primary record
         }
     }
 
+    /** Newest first (screen list). */
     fun recent(limit: Int = 50): List<EvidenceRecord> {
         val out = mutableListOf<EvidenceRecord>()
         try {
             helper.readableDatabase.query(
                 "evidence", null, null, null, null, null, "id DESC", limit.toString()
             ).use { c ->
-                while (c.moveToNext()) {
-                    out.add(
-                        EvidenceRecord(
-                            c.getLong(c.getColumnIndexOrThrow("id")),
-                            c.getString(c.getColumnIndexOrThrow("ts")),
-                            c.getString(c.getColumnIndexOrThrow("stage")),
-                            c.getString(c.getColumnIndexOrThrow("command")),
-                            c.getString(c.getColumnIndexOrThrow("decision")),
-                            c.getString(c.getColumnIndexOrThrow("target_package")),
-                            c.getString(c.getColumnIndexOrThrow("result")),
-                            c.getString(c.getColumnIndexOrThrow("sha256")),
-                            c.getString(c.getColumnIndexOrThrow("device"))
-                        )
-                    )
-                }
+                while (c.moveToNext()) out.add(read(c))
             }
         } catch (e: Exception) {
             // return what we have
@@ -137,12 +143,49 @@ class EvidenceLogger(context: Context) {
         return out
     }
 
+    /** Oldest first — the order a hash chain must be verified in. */
+    fun recentAscending(limit: Int = 5000): List<EvidenceRecord> {
+        val out = mutableListOf<EvidenceRecord>()
+        try {
+            helper.readableDatabase.rawQuery(
+                "SELECT * FROM (SELECT * FROM evidence ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) out.add(read(c))
+            }
+        } catch (e: Exception) {
+            // return what we have
+        }
+        return out
+    }
+
+    private fun read(c: android.database.Cursor): EvidenceRecord = EvidenceRecord(
+        c.getLong(c.getColumnIndexOrThrow("id")),
+        c.getString(c.getColumnIndexOrThrow("ts")),
+        c.getString(c.getColumnIndexOrThrow("stage")),
+        c.getString(c.getColumnIndexOrThrow("command")),
+        c.getString(c.getColumnIndexOrThrow("decision")),
+        c.getString(c.getColumnIndexOrThrow("target_package")),
+        c.getString(c.getColumnIndexOrThrow("result")),
+        c.getString(c.getColumnIndexOrThrow("sha256")),
+        c.getString(c.getColumnIndexOrThrow("device")),
+        c.getString(c.getColumnIndexOrThrow("prev_sha256"))
+    )
+
     fun count(): Int = try {
         helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM evidence", null).use { c ->
             if (c.moveToFirst()) c.getInt(0) else 0
         }
     } catch (e: Exception) {
         0
+    }
+
+    fun firstSha(): String? = try {
+        helper.readableDatabase.rawQuery(
+            "SELECT sha256 FROM evidence ORDER BY id ASC LIMIT 1", null
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    } catch (e: Exception) {
+        null
     }
 
     fun clear(): Boolean = try {
@@ -157,28 +200,33 @@ class EvidenceLogger(context: Context) {
 
     fun exportText(limit: Int = 200): String {
         val sb = StringBuilder()
+        val chain = verifyChain(5000)
         sb.append("AI_GOVERNOR_STEP01_EVIDENCE\n")
         sb.append("device=").append(deviceLabel()).append("\n")
         sb.append("jsonl=").append(jsonlPath()).append("\n")
-        sb.append("records=").append(count()).append("\n\n")
+        sb.append("records=").append(count()).append("\n")
+        sb.append("chain=").append(if (chain.ok) "OK" else "BROKEN").append("\n\n")
         for (r in recent(limit)) {
             sb.append(line(r)).append("\n")
         }
         return sb.toString()
     }
 
-    /** v0.3: recompute every record hash and report how many still match. */
-    fun verifyAll(limit: Int = 500): Pair<Int, Int> {
-        var ok = 0
-        var bad = 0
-        for (r in recent(limit)) {
-            val fresh = sha256(
-                listOf(r.timestamp, r.stage, r.command, r.decision, r.targetPackage, r.result, r.device)
-                    .joinToString(SEP)
+    /** v0.6: full hash-chain verification (oldest first). */
+    fun verifyChain(limit: Int = 5000): ChainVerifyResult {
+        val links = recentAscending(limit).map {
+            EvidenceLink(
+                it.id, it.timestamp, it.stage, it.command, it.decision,
+                it.targetPackage, it.result, it.device, it.prevSha256, it.sha256
             )
-            if (fresh == r.sha256) ok++ else bad++
         }
-        return ok to bad
+        return EvidenceChain.verify(links)
+    }
+
+    /** Backwards-compatible summary: (matches, mismatches) over the same chain check. */
+    fun verifyAll(limit: Int = 500): Pair<Int, Int> {
+        val res = verifyChain(limit)
+        return (res.checked - res.broken) to res.broken
     }
 
     fun line(r: EvidenceRecord): String {
@@ -186,7 +234,8 @@ class EvidenceLogger(context: Context) {
             "  명령: \"${r.command}\"\n" +
             "  대상: ${r.targetPackage.ifBlank { "-" }}\n" +
             "  결과: ${r.result}\n" +
-            "  sha256: ${r.sha256}"
+            "  sha256: ${r.sha256}\n" +
+            "  prev:   ${r.prevSha256.ifBlank { "(v0.5 이전 기록)" }}"
     }
 
     private fun timestamp(): String =
@@ -196,14 +245,6 @@ class EvidenceLogger(context: Context) {
         "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
     companion object {
-        private const val SEP = "\u001F"
-
-        fun sha256(text: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val bytes = digest.digest(text.toByteArray(Charsets.UTF_8))
-            val sb = StringBuilder(bytes.size * 2)
-            for (b in bytes) sb.append(String.format(Locale.US, "%02x", b))
-            return sb.toString()
-        }
+        fun sha256(text: String): String = EvidenceChain.sha256(text)
     }
 }

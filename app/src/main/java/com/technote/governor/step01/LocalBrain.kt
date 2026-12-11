@@ -107,11 +107,9 @@ class LocalBrain(context: Context) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return recentMemories(limit)
         val all = queryMemories(null, null, 500)
-        val normalized = digitsAndLetters(kw)
-        return all.filter { m ->
-            val content = digitsAndLetters(m.content)
-            content.contains(normalized) || m.content.contains(kw, ignoreCase = true)
-        }.take(limit)
+        // v0.6: partial match + keyword split + synonyms + typo similarity
+        val hits = MemorySearch.rank(kw, all.map { it.content }, limit)
+        return hits.map { all[it.index] }
     }
 
     // ---------------------------------------------------------------- routing
@@ -280,23 +278,46 @@ class LocalBrain(context: Context) {
         val keyword = keywordRaw.trim().trim('"', '\'').trim()
         if (keyword.isEmpty()) return listMemories()
         val hits = searchMemories(keyword)
-        if (hits.isEmpty()) {
+        val tasks = pendingTasks()
+        val taskHits = MemorySearch.rank(keyword, tasks.map { it.content }, 5)
+        if (hits.isEmpty() && taskHits.isEmpty()) {
             val body = buildString {
                 append("기억에서 \"").append(keyword).append("\"를 찾지 못했습니다.\n\n")
+                append("· 비슷한 다른 단어로도 찾아보세요 (부분일치·동의어 검색)\n")
                 append("· 저장하려면: \"기억해 ").append(keyword).append(" ...\"\n")
                 append("· 앱을 열려면: \"").append(keyword).append(" 열어\"")
             }
             return BrainResult("MEMORY_SEARCH", "기억 검색 결과 없음 — $keyword", body, "기억에서 $keyword 를 찾지 못했습니다.")
         }
         val body = buildString {
-            append("\"").append(keyword).append("\" 검색 결과 ").append(hits.size).append("건\n\n")
-            hits.forEach { m -> append("· [").append(m.kind).append("] ").append(m.content).append("  (").append(stamp(m.createdAt)).append(")\n") }
+            append("\"").append(keyword).append("\" 검색 결과 — 기억 ").append(hits.size).append("건")
+            if (taskHits.isNotEmpty()) append(" · 할 일 ").append(taskHits.size).append("건")
+            append("\n\n")
+            hits.forEach { m ->
+                append("· [").append(m.kind).append("] ").append(m.content)
+                append("  (").append(stamp(m.createdAt)).append(")\n")
+            }
+            if (taskHits.isNotEmpty()) {
+                append("\n[관련 할 일]\n")
+                taskHits.forEach { h ->
+                    append("· ").append(tasks[h.index].content)
+                    append("  (").append(stamp(tasks[h.index].createdAt)).append(")\n")
+                }
+            }
+            append("\n※ 부분일치·키워드 분리·동의어·유사 철자까지 함께 찾습니다.")
+        }
+        val spoken = buildString {
+            append("기억에서 ").append(hits.size).append("건")
+            if (taskHits.isNotEmpty()) append(", 할 일 ").append(taskHits.size).append("건")
+            append(" 찾았습니다. ")
+            if (hits.isNotEmpty()) append(hits.first().content.take(80))
+            else append(taskHits.first().let { tasks[it.index].content.take(60) })
         }
         return BrainResult(
             "MEMORY_SEARCH",
             "기억 검색 — $keyword (${hits.size}건)",
             body,
-            "기억에서 ${hits.size}건 찾았습니다. " + hits.first().content.take(80)
+            spoken
         )
     }
 
@@ -363,8 +384,16 @@ class LocalBrain(context: Context) {
             append("[백업]\n")
             append("· 백업   (할 일·기억·증거 로그 전체 JSON + 저장 위치 선택)\n")
             append("  → 백업 탭에서 검증(SHA-256)·공유\n\n")
-            append("[요약]\n")
+            append("[요약·루틴·브리핑 — v0.6]\n")
+            append("· 오늘 브리핑해줘   (루틴·할 일·기억·현장 기록을 한 번에)\n")
+            append("· 루틴 목록 / 아침 루틴 완료 / 루틴 등록 저녁운동 스트레칭\n")
             append("· 오늘 요약\n\n")
+            append("[현장 — v0.6]\n")
+            append("· 사진 읽고 5줄 정리해서 기억해   (OCR → 모델·코드 추출 → 5줄)\n")
+            append("· 5줄 보고서 만들어 메모: 배수 필터 이물 제거\n")
+            append("· 에러코드 OE / 냉장고 Er FF 뜻 / 에러코드 목록\n")
+            append("  → [1.모델][2.에러/증상][3.예상원인][4.점검순서][5.조치메모]\n")
+            append("  → 1탭 복사 + 기억 저장 + 음성 안내\n\n")
             append("[앱 실행 — 설치된 앱 전체, 금융 앱 제외]\n")
             append("· 유튜브 켜줘 / 카톡 열어줘 / 네이버 지도 실행\n")
             append("· 설정 열어 / 알람 보여줘\n\n")
@@ -373,15 +402,16 @@ class LocalBrain(context: Context) {
             append("· 확인 눌러줘 / 설정 버튼 눌러줘\n")
             append("· 아래로 내려줘 / 위로 올려줘\n")
             append("· 뒤로 가기 / 홈으로\n")
-            append("· 유튜브 열어 그리고 화면 읽어줘   (연속 실행)\n")
+            append("· 유튜브 열어 그리고 화면 읽어줘   (연속 실행, 최대 8단계)\n")
             append("  → 금융·결제 앱 화면에서는 읽지도, 누르지도, 넘기지도 않습니다\n\n")
-            append("결과는 화면·텍스트·음성으로 동시에 나옵니다. STOP을 누르면 모두 멈춥니다.")
+            append("결과는 화면·텍스트·음성으로 동시에 나옵니다. STOP(멈춰/취소/중단)을 누르거나 말하면\n")
+            append("진행 중인 음성·연속 실행·화면 동작이 즉시 멈춥니다.")
         }
         return BrainResult(
             "HELP",
             "도움말",
             body,
-            "도움말입니다. 화면 읽어줘, 확인 눌러줘, 아래로 내려줘, 뒤로 가기 같은 화면 제어와 사진 읽기, 할 일, 기억, 백업, 오늘 요약, 앱 이름 열어를 쓸 수 있습니다."
+            "도움말입니다. 화면 읽어줘, 확인 눌러줘, 아래로 내려줘, 뒤로 가기 같은 화면 제어와 사진 읽기, 5줄 보고서, 에러코드 조회, 할 일, 기억, 루틴, 오늘 브리핑, 백업, 앱 이름 열어를 쓸 수 있습니다."
         )
     }
 

@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -7,12 +9,32 @@ android {
     namespace = "com.technote.governor.step01"
     compileSdk = 34
 
+    /**
+     * Debug signing must stay the v0.2~v0.5 debug key so an overwrite install
+     * keeps assistant.db / evidence.db. AGP normally finds ~/.android/debug.keystore
+     * itself; some sandboxed build daemons resolve user.home to a path that does
+     * not exist, so the same file is pointed at explicitly when HOME has one.
+     */
+    val debugKeystore: File? = (System.getenv("HOME") ?: System.getProperty("user.home"))
+        ?.let { File(it, ".android/debug.keystore") }
+        ?.takeIf { it.exists() }
+    if (debugKeystore != null) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = debugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.5.0-hwcheck"
+        versionCode = 6
+        versionName = "0.6.0-lifeos"
 
         // The bundled OCR pipeline ships a large native library per ABI. Real
         // phones (LG V50, Galaxy S25/S26) are arm64; 32-bit arm is kept for older

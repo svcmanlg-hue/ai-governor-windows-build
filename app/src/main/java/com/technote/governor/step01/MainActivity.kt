@@ -111,6 +111,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var copyHwReportButton: Button
     private lateinit var exportHwReportButton: Button
 
+    // v0.6 현장 탭 · 루틴 탭
+    private lateinit var tabFieldButton: Button
+    private lateinit var tabRoutineButton: Button
+    private lateinit var sectionField: View
+    private lateinit var sectionRoutine: View
+    private lateinit var reportInput: EditText
+    private lateinit var reportText: TextView
+    private lateinit var reportHeaderText: TextView
+    private lateinit var codeInput: EditText
+    private lateinit var codeResultText: TextView
+    private lateinit var routineSummaryText: TextView
+    private lateinit var routinesContainer: LinearLayout
+    private lateinit var newRoutineInput: EditText
+    private lateinit var routineItemsInput: EditText
+    private lateinit var briefingText: TextView
+
     // ----------------------------------------------------------------- objects
     private lateinit var governor: GovernorEngine
     private lateinit var appController: AppController
@@ -119,6 +135,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bt: BluetoothAudioHelper
     private lateinit var tts: TtsSpeaker
     private lateinit var backupManager: BackupManager
+    private lateinit var lifeOs: LifeAssistantEngine
+
+    /** v0.6 safety state machine; STOP interrupts TTS / chain / accessibility. */
+    private val stateMachine = GovernorStateMachine { reason -> interruptEverything(reason) }
 
     private val ocrClient: TextRecognizer by lazy {
         TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
@@ -138,6 +158,13 @@ class MainActivity : AppCompatActivity() {
     private var cameraUri: Uri? = null
     private var pendingBackupJson: String? = null
     private var lastHwReport: HardwareReport? = null
+
+    // v0.6 상태
+    private var lastReport: FiveLineReport? = null
+    private var chainTail: List<String> = emptyList()
+    private var chainTailSource: String = ""
+    private var awaitingUserInput = false
+    private var chainSummary = "증거 체인: 무결성 검사 전"
     private var pendingHwJson: String? = null
     private var hwRunning = false
 
@@ -167,6 +194,8 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri == null) {
                 resultText.text = "사진 선택을 취소했습니다."
+                chainTail = emptyList()
+                awaitingUserInput = false
                 return@registerForActivityResult
             }
             readImage(uri, "갤러리")
@@ -177,6 +206,8 @@ class MainActivity : AppCompatActivity() {
             val uri = cameraUri
             if (!ok || uri == null) {
                 resultText.text = "카메라 촬영을 취소했습니다."
+                chainTail = emptyList()
+                awaitingUserInput = false
                 return@registerForActivityResult
             }
             readImage(uri, "카메라")
@@ -334,6 +365,21 @@ class MainActivity : AppCompatActivity() {
         copyHwReportButton = findViewById(R.id.copyHwReportButton)
         exportHwReportButton = findViewById(R.id.exportHwReportButton)
 
+        tabFieldButton = findViewById(R.id.tabFieldButton)
+        tabRoutineButton = findViewById(R.id.tabRoutineButton)
+        sectionField = findViewById(R.id.sectionField)
+        sectionRoutine = findViewById(R.id.sectionRoutine)
+        reportInput = findViewById(R.id.reportInput)
+        reportText = findViewById(R.id.reportText)
+        reportHeaderText = findViewById(R.id.reportHeaderText)
+        codeInput = findViewById(R.id.codeInput)
+        codeResultText = findViewById(R.id.codeResultText)
+        routineSummaryText = findViewById(R.id.routineSummaryText)
+        routinesContainer = findViewById(R.id.routinesContainer)
+        newRoutineInput = findViewById(R.id.newRoutineInput)
+        routineItemsInput = findViewById(R.id.routineItemsInput)
+        briefingText = findViewById(R.id.briefingText)
+
         governor = GovernorEngine(this)
         appController = AppController(applicationContext)
         localBrain = LocalBrain(this)
@@ -341,6 +387,7 @@ class MainActivity : AppCompatActivity() {
         bt = BluetoothAudioHelper(this)
         tts = TtsSpeaker(this)
         backupManager = BackupManager(this)
+        lifeOs = LifeAssistantEngine(this)
 
         bt.onStateChanged = { updateAudioText() }
         tts.onStatusChanged = { refreshStatus() }
@@ -414,6 +461,32 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.copyLogButton).setOnClickListener { copyLogToClipboard() }
         findViewById<Button>(R.id.clearLogButton).setOnClickListener { confirmClearLog() }
 
+        // 현장 (v0.6)
+        tabFieldButton.setOnClickListener { selectTab(4) }
+        tabRoutineButton.setOnClickListener { selectTab(5) }
+        findViewById<Button>(R.id.makeReportButton).setOnClickListener { makeReportFromInput() }
+        findViewById<Button>(R.id.reportFromPhotoButton).setOnClickListener {
+            runCommand("사진 읽고 5줄 정리", "BUTTON")
+        }
+        findViewById<Button>(R.id.copyReportButton).setOnClickListener { copyReport() }
+        findViewById<Button>(R.id.saveReportMemoryButton).setOnClickListener { saveReportToMemory() }
+        findViewById<Button>(R.id.speakReportButton).setOnClickListener { speakReport() }
+        findViewById<Button>(R.id.lookupCodeButton).setOnClickListener { lookupCode(codeInput.text.toString()) }
+        findViewById<Button>(R.id.codeListButton).setOnClickListener { showCodeList() }
+        codeInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                lookupCode(codeInput.text.toString()); true
+            } else {
+                false
+            }
+        }
+
+        // 루틴 (v0.6)
+        findViewById<Button>(R.id.briefingButton).setOnClickListener {
+            runCommand("오늘 브리핑해줘", "BUTTON")
+        }
+        findViewById<Button>(R.id.addRoutineButton).setOnClickListener { onAddRoutine() }
+
         commandInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
                 onSend()
@@ -430,6 +503,8 @@ class MainActivity : AppCompatActivity() {
         updateAudioText()
         updateMicButton()
         refreshLogs()
+        refreshRoutines()
+        refreshStateLine()
         selectTab(savedInstanceState?.getInt(KEY_TAB) ?: 0)
         updateBackupStatusFromDisk()
     }
@@ -551,33 +626,97 @@ class MainActivity : AppCompatActivity() {
     private fun runCommand(raw: String, source: String) {
         val command = raw.trim()
         if (command.isEmpty()) return
+
+        // v0.6 STOP words: "멈춰/취소/중단" stop TTS, the chain and screen actions now.
+        if (StopWords.isStop(command)) {
+            stopEverything("말로 STOP: \"$command\"")
+            return
+        }
+
         stopped = false
+        awaitingUserInput = false
+        chainTail = emptyList()
+        TechNoteAccessibilityService.instance()?.resume()
+        stateMachine.reset()
+        stateMachine.begin()
+        refreshStateLine()
+
         val steps = CommandChain.split(command)
         if (steps.size > 1) {
             runChain(steps, source)
             return
         }
         runSingle(command, source)
+        finishStep()
+    }
+
+    /** LOCKED → EVIDENCE → VALIDATE → IDLE for the step that just ran. */
+    private fun finishStep() {
+        if (!stateMachine.isActive) return
+        stateMachine.markEvidence()
+        stateMachine.validate(true)
+        stateMachine.complete()
+        refreshStateLine()
     }
 
     private fun runChain(steps: List<String>, source: String) {
-        var index = 0
-        fun step() {
-            if (stopped || index >= steps.size) return
-            val current = steps[index]
-            index++
-            runSingle(current, source)
-            // An app launch needs a moment before the next step can see the new screen.
-            if (index < steps.size) handler.postDelayed({ step() }, 3500L)
+        val generation = stateMachine.generation
+        evidence.record(
+            "CHAIN", steps.joinToString(" → "), "ALLOW", "",
+            "연쇄 ${steps.size}단계 (최대 ${CommandChain.MAX_STEPS}) / source=$source"
+        )
+        refreshLogs()
+        executeChainStep(steps, 0, source, generation)
+    }
+
+    /**
+     * Runs one chain step and schedules the next. A STOP bumps the state-machine
+     * generation, so a step already queued with the old generation does nothing.
+     * A photo step waits for the user (picker) and keeps the rest of the chain
+     * in [chainTail] until the OCR text is back.
+     */
+    private fun executeChainStep(steps: List<String>, index: Int, source: String, generation: Long) {
+        if (stateMachine.generation != generation || stateMachine.isStopped || stopped) {
+            evidence.record("CHAIN", "", "BLOCK", "", "STOP으로 연쇄 중단 (세대 $generation)")
+            refreshLogs()
+            return
         }
-        evidence.record("CHAIN", steps.joinToString(" → "), "ALLOW", "", "연쇄 ${steps.size}단계 / source=$source")
-        step()
+        if (index >= steps.size) {
+            finishStep()
+            return
+        }
+        val current = steps[index]
+        awaitingUserInput = false
+        runSingle(current, source)
+
+        if (awaitingUserInput) {
+            val tail = steps.drop(index + 1)
+            if (tail.isNotEmpty()) {
+                chainTail = tail
+                chainTailSource = source
+                evidence.record(
+                    "CHAIN", current, "ALLOW", "",
+                    "사용자 선택 대기 — 남은 ${tail.size}단계 보류: ${tail.joinToString(" → ")}"
+                )
+                refreshLogs()
+            }
+            finishStep()
+            return
+        }
+
+        finishStep()
+        if (index + 1 < steps.size) {
+            handler.postDelayed({
+                executeChainStep(steps, index + 1, source, generation)
+            }, 3500L)
+        }
     }
 
     private fun runSingle(raw: String, source: String) {
         val command = raw.trim()
         if (command.isEmpty()) return
         stopped = false
+        awaitingUserInput = false
 
         // 0) v0.4 accessibility control: read screen / press / scroll / back / home.
         val control = ControlCommandParser.parse(command)
@@ -606,6 +745,7 @@ class MainActivity : AppCompatActivity() {
                     )
                     refreshLogs()
                     selectTab(0)
+                    awaitingUserInput = true
                     when (field.source) {
                         PhotoSource.GALLERY -> pickFromGallery("명령")
                         PhotoSource.CAMERA -> takePhoto("명령")
@@ -620,6 +760,73 @@ class MainActivity : AppCompatActivity() {
                     exportBackup()
                 }
             }
+            return
+        }
+
+        // 0-3) v0.6 루틴·오늘 브리핑 (생활 루틴은 기기 안에서만 처리).
+        val life = lifeOs.handle(command, localBrain, evidence.recent(5))
+        if (life != null) {
+            evidence.record(
+                stageOf(life.kind), command, "ALLOW", life.kind,
+                "로컬 처리: ${life.headline} / source=$source"
+            )
+            present(life.headline, life.body, life.spoken)
+            when (life.kind.substringBefore('_')) {
+                "ROUTINE" -> {
+                    selectTab(5)
+                    refreshRoutines()
+                }
+                "BRIEFING" -> {
+                    briefingText.text = life.body
+                    selectTab(5)
+                }
+                else -> Unit
+            }
+            refreshLogs()
+            refreshCounters()
+            return
+        }
+
+        // 0-4) v0.6 5줄 현장 보고서 (OCR 글자·직접 입력 → 5줄 + 복사 + 기억 + 음성).
+        if (FieldReportCommand.matches(command)) {
+            val input = reportSourceText(preferOcr = true)
+            if (input.isBlank()) {
+                selectTab(4)
+                present(
+                    "5줄 보고서 — 글자 필요",
+                    "보고서로 정리할 글자가 없습니다.\n\n" +
+                        "· 현장 탭에 명판·에러코드 글자를 붙여넣고 \"5줄 보고서 만들기\"를 누르세요.\n" +
+                        "· 또는 \"사진 읽고 5줄 정리\"라고 말하세요.",
+                    "먼저 사진을 읽거나 글자를 붙여넣어 주세요."
+                )
+                return
+            }
+            makeAndShowReport(
+                input,
+                FieldReportCommand.memoOf(command),
+                FieldReportCommand.wantsMemory(command),
+                "명령"
+            )
+            return
+        }
+
+        // 0-5) v0.6 LG 오류코드 조회 (오프라인 사전 27종).
+        val codeQuery = LgCodeCommand.parse(command)
+        if (codeQuery is LgCodeQuery.Lookup) {
+            showCodeEntry(codeQuery.entry, command, source)
+            return
+        }
+        if (codeQuery is LgCodeQuery.ListAll) {
+            val list = LgErrorDictionary.summaryText()
+            codeResultText.text = list
+            evidence.record("FIELD", command, "ALLOW", "", "오류코드 사전 목록 ${LgErrorDictionary.size()}종")
+            selectTab(4)
+            present(
+                "LG 오류코드 사전 ${LgErrorDictionary.size()}종",
+                list,
+                "오류코드 사전 ${LgErrorDictionary.size()}종을 화면에 보여 줍니다."
+            )
+            refreshLogs()
             return
         }
 
@@ -780,6 +987,9 @@ class MainActivity : AppCompatActivity() {
         "MEMORY" -> "MEMORY"
         "TODAY" -> "SUMMARY"
         "HELP" -> "HELP"
+        "ROUTINE" -> "ROUTINE"
+        "BRIEFING" -> "BRIEFING"
+        "FIELD" -> "FIELD"
         else -> "BRAIN"
     }
 
@@ -807,36 +1017,75 @@ class MainActivity : AppCompatActivity() {
         resultText.text = lastResultClip
     }
 
-    private fun stopEverything(reason: String) {
+    /**
+     * 실제 중단 동작 (v0.6). 상태기계의 STOP 훅에서 부른다:
+     * 음성인식 취소 · TTS 정지 · 연속 실행 보류 취소 · 접근성 화면 동작 중지 · SCO 해제.
+     */
+    private fun interruptEverything(reason: String) {
         stopped = true
         listening = false
+        awaitingUserInput = false
+        chainTail = emptyList()
         try {
             recognizer?.cancel()
         } catch (e: Exception) {
             // nothing to cancel
         }
         tts.stop()
+        try {
+            TechNoteAccessibilityService.instance()?.halt(reason)
+        } catch (e: Exception) {
+            // service not bound
+        }
         bt.stopSco()
         updateMicButton()
+    }
+
+    private fun stopEverything(reason: String) {
+        val wasActive = stateMachine.isActive
+        stateMachine.stop(reason)          // invokes interruptEverything
         val command = commandInput.text.toString().trim()
         resultTitle.text = "STOP 완료"
-        resultText.text = "음성인식 취소 · TTS 정지 · 블루투스 SCO 해제 (사유: $reason)"
-        evidence.record("STOP", command, "BLOCK", "", "사용자 STOP: $reason")
+        resultText.text = "음성인식 취소 · TTS 정지 · 연속 실행 취소 · 화면 동작 취소 · 블루투스 SCO 해제\n" +
+            "사유: $reason\n" +
+            "이전 상태: " + (if (wasActive) "실행 중" else "대기") + " · 세대 ${stateMachine.generation}"
+        evidence.record("STOP", command, "BLOCK", "", "사용자 STOP: $reason · 세대 ${stateMachine.generation}")
+        refreshStateLine()
         refreshLogs()
+    }
+
+    private fun refreshStateLine() {
+        val res = evidence.verifyChain(500)
+        chainSummary = "증거 체인: " + if (res.ok) {
+            "정상 ${res.chained}건" + (if (res.legacy > 0) " (v0.5 이전 ${res.legacy}건)" else "")
+        } else {
+            "불일치 ${res.broken}건 · 첫 지점 #${res.firstBrokenId}"
+        }
+        refreshStatus()
     }
 
     // ------------------------------------------------------------------- tabs
     private fun selectTab(index: Int) {
-        currentTab = index.coerceIn(0, 3)
-        val sections = listOf(sectionToday, sectionWork, sectionMemory, sectionBackup)
-        val buttons = listOf(tabTodayButton, tabWorkButton, tabMemoryButton, tabBackupButton)
+        currentTab = index.coerceIn(0, 5)
+        val sections = listOf(
+            sectionToday, sectionWork, sectionMemory, sectionBackup, sectionField, sectionRoutine
+        )
+        val buttons = listOf(
+            tabTodayButton, tabWorkButton, tabMemoryButton, tabBackupButton,
+            tabFieldButton, tabRoutineButton
+        )
         sections.forEachIndexed { i, view ->
             view.visibility = if (i == currentTab) View.VISIBLE else View.GONE
         }
         buttons.forEachIndexed { i, button ->
             val selected = i == currentTab
-            button.backgroundTintList =
-                ColorStateList.valueOf(Color.parseColor(if (selected) "#1B5E20" else "#DDDDDD"))
+            button.backgroundTintList = ColorStateList.valueOf(
+                when {
+                    selected -> Color.parseColor("#1B5E20")
+                    i >= 4 -> Color.parseColor("#37474F")
+                    else -> Color.parseColor("#DDDDDD")
+                }
+            )
             button.setTextColor(if (selected) Color.WHITE else Color.parseColor("#1A1A1A"))
         }
         when (currentTab) {
@@ -844,6 +1093,8 @@ class MainActivity : AppCompatActivity() {
             1 -> refreshTasks()
             2 -> refreshMemories(currentMemoryKeyword)
             3 -> refreshLogs()
+            4 -> refreshFieldTab()
+            5 -> refreshRoutines()
         }
     }
 
@@ -851,6 +1102,255 @@ class MainActivity : AppCompatActivity() {
         todaySummaryText.text = localBrain.todaySummary(evidence.recent(5)).body
         refreshCounters()
     }
+
+    // ------------------------------------------------------- 현장 · 루틴 (v0.6)
+    private fun refreshFieldTab() {
+        val r = lastReport
+        if (r == null) {
+            reportHeaderText.text = "5줄 보고서"
+            if (reportText.text.isNullOrBlank()) {
+                reportText.text = "[1. 모델] …\n[2. 에러/증상] …\n[3. 예상원인] …\n[4. 점검순서] …\n[5. 조치메모] …"
+            }
+        } else {
+            reportHeaderText.text = r.headline
+            reportText.text = r.text
+        }
+        if (codeResultText.text.isNullOrBlank()) {
+            codeResultText.text = "코드를 입력하면 원인과 현장 점검 순서를 보여 줍니다."
+        }
+    }
+
+    /** 현장 탭 입력칸, 없으면 최근 OCR 글자. 음성 명령은 방금 읽은 OCR을 먼저 쓴다. */
+    private fun reportSourceText(preferOcr: Boolean = false): String {
+        val typed = reportInput.text.toString().trim()
+        return if (preferOcr) lastOcrText.trim().ifBlank { typed }
+        else typed.ifBlank { lastOcrText.trim() }
+    }
+
+    private fun makeReportFromInput() {
+        val input = reportSourceText()
+        if (input.isBlank()) {
+            present(
+                "5줄 보고서 — 글자 필요",
+                "명판·에러코드 글자를 위 칸에 붙여넣거나 사진을 먼저 읽어 주세요.",
+                "먼저 글자를 붙여넣거나 사진을 읽어 주세요."
+            )
+            return
+        }
+        makeAndShowReport(input, "", true, "버튼")
+    }
+
+    /**
+     * v0.6 5줄 보고서 한 번에 처리: 만들기 → 클립보드 복사 → (기억 저장) → 음성 안내.
+     */
+    private fun makeAndShowReport(
+        input: String,
+        memo: String,
+        saveToMemory: Boolean,
+        source: String
+    ) {
+        val report = TechNoteFieldEngine.buildReport(input, memo, hasPhoto = input == lastOcrText)
+        lastReport = report
+        reportHeaderText.text = report.headline
+        reportText.text = report.text
+        selectTab(4)
+
+        copyToClipboard("technote-5line-report", report.text)
+        var savedId: Long? = null
+        if (saveToMemory) {
+            val existing = localBrain.allMemories(50).firstOrNull { it.content == report.text }
+            savedId = existing?.id ?: localBrain.addMemoryText(report.text, "5줄보고")
+        }
+
+        val extra = buildString {
+            append("\n\n클립보드에 복사했습니다.")
+            if (savedId != null) append(" 기억에도 저장했습니다(5줄보고).")
+            else append(" 기억 저장은 '기억에 저장' 버튼으로 할 수 있습니다.")
+        }
+        evidence.record(
+            "FIELD", "5줄 보고서($source)", "ALLOW", "",
+            "모델 ${report.model} · ${report.codeLine} · 저장=${savedId ?: "안 함"}" +
+                " · sha256 ${BackupJson.sha256Hex(report.text).take(16)}"
+        )
+        present(report.headline, report.text + extra, reportSpoken(report))
+        refreshFieldTab()
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun reportSpoken(r: FiveLineReport): String = buildString {
+        append("5줄 보고서입니다. 모델 ").append(r.model).append(". ")
+        append("에러 또는 증상, ").append(r.codeLine).append(". ")
+        append("예상 원인, ").append(r.cause.take(120)).append(". ")
+        append("점검 순서는 화면을 보고 따라 하세요. 조치 메모, ").append(r.memo.take(40))
+    }
+
+    private fun copyReport() {
+        val text = reportText.text?.toString().orEmpty()
+        if (text.isBlank() || text.startsWith("[1. 모델] …")) {
+            present("복사할 보고서 없음", "먼저 5줄 보고서를 만들어 주세요.", "먼저 보고서를 만들어 주세요.")
+            return
+        }
+        copyToClipboard("technote-5line-report", text)
+        present("5줄 보고서 복사됨", text, "보고서를 클립보드에 복사했습니다.")
+        evidence.record("FIELD", "5줄 보고서 복사", "ALLOW", "", "${text.length}자")
+        refreshLogs()
+    }
+
+    private fun saveReportToMemory() {
+        val r = lastReport
+        if (r == null) {
+            present("저장할 보고서 없음", "먼저 5줄 보고서를 만들어 주세요.", "먼저 보고서를 만들어 주세요.")
+            return
+        }
+        val id = localBrain.addMemoryText(r.text, "5줄보고")
+        if (id == null) {
+            present("기억 저장 실패", "보고서를 기억에 저장하지 못했습니다.", "보고서를 저장하지 못했습니다.")
+            return
+        }
+        evidence.record("MEMORY", "5줄 보고서 기억 저장", "ALLOW", "", "memory id=$id · 모델 ${r.model}")
+        present(
+            "5줄 보고서 저장됨",
+            "기기 내부 assistant.db에 저장했습니다.\n\n${r.text}\n\n기억 ${localBrain.memoryCount()}건 · 찾으려면 \"기억 찾아줘 ${r.model}\"",
+            "5줄 보고서를 기억에 저장했습니다."
+        )
+        refreshMemories("")
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun speakReport() {
+        val r = lastReport
+        if (r == null) {
+            present("읽을 보고서 없음", "먼저 5줄 보고서를 만들어 주세요.", "먼저 보고서를 만들어 주세요.")
+            return
+        }
+        val spoken = reportSpoken(r)
+        tts.speak(spoken, bt.isScoConnected() || bt.isScoAudioOn())
+        evidence.record("FIELD", "5줄 보고서 음성 안내", "ALLOW", "", "모델 ${r.model} · ${r.codeLine}")
+        present(r.headline, r.text, spoken)
+        refreshLogs()
+    }
+
+    private fun lookupCode(raw: String) {
+        val entry = LgErrorDictionary.find(raw)
+            ?: LgErrorDictionary.entries.firstOrNull { e ->
+                val key = LgErrorDictionary.normalize(e.code)
+                val pattern = key.map { Regex.escape(it.toString()) }.joinToString("\\s*")
+                Regex("(?<![a-z0-9])$pattern(?![a-z0-9])", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(raw)
+            }
+        if (entry == null) {
+            val body = "\"$raw\"에 해당하는 코드를 사전에서 찾지 못했습니다.\n\n" + LgErrorDictionary.summaryText()
+            codeResultText.text = body
+            selectTab(4)
+            present("코드를 찾지 못했습니다", body, "사전에 없는 코드입니다. 목록을 확인해 주세요.")
+            return
+        }
+        showCodeEntry(entry, raw, "버튼")
+    }
+
+    private fun showCodeEntry(entry: LgErrorCode, command: String, source: String) {
+        val body = TechNoteFieldEngine.lookupText(entry)
+        codeResultText.text = body
+        selectTab(4)
+        evidence.record("FIELD", command.ifBlank { entry.code }, "ALLOW", "", "오류코드 ${entry.code} 조회 / source=$source")
+        present(
+            "오류코드 ${entry.code} — ${entry.appliance}",
+            body,
+            "${entry.code} 코드입니다. 원인은 ${entry.cause.take(80)}. 화면의 점검 순서 ${entry.checks.size}단계를 따라 하세요."
+        )
+        refreshLogs()
+    }
+
+    private fun showCodeList() {
+        val list = LgErrorDictionary.summaryText()
+        codeResultText.text = list
+        selectTab(4)
+        present("LG 오류코드 사전 ${LgErrorDictionary.size()}종", list, "오류코드 사전 ${LgErrorDictionary.size()}종을 보여 줍니다.")
+        evidence.record("FIELD", "오류코드 목록", "ALLOW", "", "${LgErrorDictionary.size()}종")
+        refreshLogs()
+    }
+
+    private fun refreshRoutines() {
+        val all = lifeOs.routines()
+        val today = todayKey()
+        val done = all.count { it.lastDoneDay == today }
+        routineSummaryText.text = "오늘 루틴 ${all.size}개 중 ${done}개 완료"
+        routinesContainer.removeAllViews()
+        if (all.isEmpty()) {
+            routinesContainer.addView(emptyLabel("루틴이 없습니다. 아래에서 이름과 항목을 적고 '등록'을 누르세요."))
+            return
+        }
+        all.forEach { routine ->
+            val isDone = routine.lastDoneDay == today
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 4, 0, 4)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            val info = TextView(this).apply {
+                text = (if (isDone) "✔ " else "○ ") + routine.name + "\n" + routine.itemsLine
+                textSize = 13f
+                setTextColor(Color.parseColor(if (isDone) "#5A5A5A" else "#1A1A1A"))
+            }
+            val button = Button(this).apply {
+                text = if (isDone) "완료됨" else "완료"
+                textSize = 12f
+                isEnabled = !isDone
+                setOnClickListener { onRoutineDone(routine) }
+            }
+            row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(button, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 48))
+            routinesContainer.addView(row)
+        }
+    }
+
+    private fun onRoutineDone(routine: RoutineItem) {
+        val done = lifeOs.completeRoutine(routine.name)
+        if (done == null) {
+            present("루틴 완료 실패", "루틴을 완료 처리하지 못했습니다.", "루틴을 완료하지 못했습니다.")
+            return
+        }
+        evidence.record("ROUTINE", "${routine.name} 루틴 완료(버튼)", "ALLOW", "", "1탭 완료 · 오늘 ${lifeOs.doneTodayCount()}/${lifeOs.routineCount()}")
+        present(
+            "루틴 완료 — ${routine.name}",
+            "${routine.name} 루틴을 완료했습니다.\n\n항목: ${routine.itemsLine}\n오늘 진행: ${lifeOs.doneTodayCount()}/${lifeOs.routineCount()}",
+            "${routine.name} 루틴 완료했습니다."
+        )
+        refreshRoutines()
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun onAddRoutine() {
+        val name = newRoutineInput.text.toString().trim()
+        if (name.isBlank()) {
+            present("루틴 이름 필요", "루틴 이름을 먼저 입력하세요. 예: 저녁운동", "루틴 이름을 입력하세요.")
+            return
+        }
+        val items = routineItemsInput.text.toString()
+            .split(Regex("[,/·]")).map { it.trim() }.filter { it.isNotEmpty() }
+        val added = lifeOs.addRoutine(name, items)
+        if (added == null) {
+            present("루틴 등록 실패", "같은 이름의 루틴이 있거나 등록하지 못했습니다.", "루틴을 등록하지 못했습니다.")
+            return
+        }
+        evidence.record("ROUTINE", "루틴 등록 ${added.name}", "ALLOW", "", added.itemsLine)
+        newRoutineInput.setText("")
+        routineItemsInput.setText("")
+        present(
+            "루틴 등록 — ${added.name}",
+            "루틴을 등록했습니다.\n\n이름: ${added.name}\n항목: ${added.itemsLine}",
+            "${added.name} 루틴을 등록했습니다."
+        )
+        refreshRoutines()
+        refreshCounters()
+        refreshLogs()
+    }
+
+    private fun todayKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.KOREA).format(Date())
 
     // ------------------------------------------------------- hardware check
     private fun appVersionName(): String = try {
@@ -1141,15 +1641,41 @@ class MainActivity : AppCompatActivity() {
         } else {
             text
         }
+
+        // v0.6: OCR 직후 5줄 보고서를 자동으로 뽑아 둔다 (현장 탭에 저장).
+        val report = if (summary.empty) null else {
+            TechNoteFieldEngine.buildReport(lastOcrText, "", hasPhoto = true).also {
+                lastReport = it
+                reportHeaderText.text = it.headline
+                reportText.text = it.text
+            }
+        }
+
         val body = if (summary.empty) {
             "사진에서 읽을 수 있는 글자를 찾지 못했습니다.\n\n· 글자를 화면 가운데 크게 두고 다시 찍어 보세요.\n· 그림자나 반사가 있으면 피해서 찍어 보세요.\n· 갤러리의 더 선명한 사진으로 시도해 보세요."
         } else {
-            "사진에서 읽은 글자 (${summary.lineCount}줄 · ${summary.charCount}자, $sourceLabel)\n\n$text"
+            buildString {
+                append("사진에서 읽은 글자 (").append(summary.lineCount).append("줄 · ")
+                append(summary.charCount).append("자, ").append(sourceLabel).append(")\n\n")
+                append(text)
+                if (report != null) {
+                    append("\n\n── 5줄 보고서 (자동 생성) ──\n")
+                    append(report.text)
+                    append("\n\n현장 탭에서 복사·기억 저장·음성 안내를 할 수 있습니다.")
+                }
+            }
+        }
+        val spoken = if (report == null) {
+            summary.spoken
+        } else {
+            summary.spoken + " 5줄 보고서도 만들었습니다. 모델 " + report.model + ", " + report.codeLine + "."
         }
         present(
-            if (summary.empty) "글자를 찾지 못했습니다" else "사진 글자 — ${summary.lineCount}줄",
+            if (summary.empty) "글자를 찾지 못했습니다"
+            else if (report != null) "사진 글자 ${summary.lineCount}줄 + 5줄 보고서"
+            else "사진 글자 — ${summary.lineCount}줄",
             body,
-            summary.spoken
+            spoken
         )
         selectTab(0)
         evidence.record(
@@ -1157,10 +1683,21 @@ class MainActivity : AppCompatActivity() {
             "사진 글자 읽기($sourceLabel)",
             if (summary.empty) "FAIL" else "ALLOW",
             "",
-            "줄 ${summary.lineCount} · 자 ${summary.charCount} · text_sha256 ${BackupJson.sha256Hex(text).take(16)}"
+            "줄 ${summary.lineCount} · 자 ${summary.charCount} · text_sha256 ${BackupJson.sha256Hex(text).take(16)}" +
+                (if (report != null) " · 5줄 모델 ${report.model} · ${report.codeLine}" else "")
         )
         refreshLogs()
         refreshCounters()
+
+        // v0.6: "사진 읽고 5줄 정리해서 기억해" — 보류해 둔 나머지 단계를 이어서 실행.
+        val tail = chainTail
+        if (tail.isNotEmpty() && !stopped) {
+            chainTail = emptyList()
+            evidence.record("CHAIN", "", "ALLOW", "", "OCR 완료 — 보류 ${tail.size}단계 재개: ${tail.joinToString(" → ")}")
+            handler.postDelayed({
+                runChain(tail, chainTailSource.ifBlank { "CHAIN" })
+            }, 1200L)
+        }
     }
 
     private fun saveOcrToMemory() {
@@ -1416,7 +1953,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportBackup() {
-        val result = backupManager.export(localBrain, evidence)
+        val result = backupManager.export(localBrain, evidence, lifeOs.exportForBackup())
         if (result == null) {
             backupStatusText.text = "백업 파일을 만들지 못했습니다. 저장 공간을 확인해 주세요."
             present("백업 실패", "백업 파일을 만들지 못했습니다. 저장 공간을 확인해 주세요.", "백업 파일을 만들지 못했습니다.")
@@ -1449,7 +1986,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shareBackup() {
-        val file = backupManager.lastFile() ?: backupManager.export(localBrain, evidence)?.file
+        val file = backupManager.lastFile()
+            ?: backupManager.export(localBrain, evidence, lifeOs.exportForBackup())?.file
         if (file == null) {
             present("공유할 백업 없음", "먼저 '전체 백업 내보내기'를 눌러 주세요.", "먼저 백업을 만들어 주세요.")
             return
@@ -1483,23 +2021,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun verifyEvidenceLog() {
-        val (ok, bad) = evidence.verifyAll(500)
-        val total = ok + bad
+        val res = evidence.verifyChain(5000)
         val detail = buildString {
-            append("증거 로그 무결성 검사\n\n")
-            append("검사한 기록: ").append(total).append("건\n")
-            append("해시 일치: ").append(ok).append("건\n")
-            append("해시 불일치: ").append(bad).append("건\n\n")
-            append("각 기록의 SHA-256을 다시 계산해 저장된 값과 비교했습니다.")
-            if (bad > 0) append("\n불일치가 있으면 기록이 만들어진 뒤 바뀌었을 수 있습니다.")
-            if (total == 0) append("\n아직 기록이 없습니다.")
+            append("증거 로그 해시체인 무결성 검사\n\n")
+            append("검사한 기록: ").append(res.checked).append("건\n")
+            append("· 해시 체인: ").append(res.chained).append("건\n")
+            append("· v0.5 이전 기록: ").append(res.legacy).append("건\n")
+            append("· 불일치: ").append(res.broken).append("건\n\n")
+            append(res.detail)
+            if (res.checked == 0) append("\n\n아직 기록이 없습니다.")
         }
         present(
-            if (bad == 0) "증거 로그 정상 (${ok}건)" else "증거 로그 불일치 (${bad}건)",
+            if (res.ok) "증거 체인 정상 (${res.checked}건)" else "증거 체인 불일치 (${res.broken}건)",
             detail,
-            if (bad == 0) "증거 로그 ${ok}건 모두 정상입니다." else "증거 로그에 불일치가 ${bad}건 있습니다."
+            if (res.ok) "증거 로그 ${res.checked}건의 해시 체인이 모두 이어져 있습니다."
+            else "증거 로그에 불일치가 ${res.broken}건 있습니다."
         )
-        evidence.record("EVIDENCE", "무결성 검사", if (bad == 0) "ALLOW" else "FAIL", "", "일치 $ok · 불일치 $bad")
+        evidence.record(
+            "EVIDENCE", "해시체인 무결성 검사", if (res.ok) "ALLOW" else "FAIL", "",
+            "검사 ${res.checked} · 체인 ${res.chained} · 불일치 ${res.broken}" +
+                (res.firstBrokenId?.let { " · 첫 지점 #$it" } ?: "")
+        )
+        refreshStateLine()
         refreshLogs()
     }
 
@@ -1536,6 +2079,10 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             append("\n네트워크: 인터넷 권한 없음 (오프라인 전용)")
+            append("\n안전: ").append(stateMachine.statusLine())
+            append("\n").append(chainSummary)
+            append("\n루틴: ").append(lifeOs.routineCount()).append("개 · 오늘 ")
+                .append(lifeOs.doneTodayCount()).append("개 완료")
         }
     }
 
@@ -1545,6 +2092,9 @@ class MainActivity : AppCompatActivity() {
             append(" · 금융 앱 ").append(governor.blockedAppCount()).append("개 차단")
             append("\n할 일 ").append(localBrain.pendingTaskCount()).append("개 남음")
             append(" · 기억 ").append(localBrain.memoryCount()).append("건")
+            append("\n루틴 ").append(lifeOs.routineCount()).append("개")
+            append(" · 오늘 ").append(lifeOs.doneTodayCount()).append("개 완료")
+            append(" · 오류코드 사전 ").append(LgErrorDictionary.size()).append("종")
         }
         allowlistText.text = buildString {
             append(governor.technologyNote())

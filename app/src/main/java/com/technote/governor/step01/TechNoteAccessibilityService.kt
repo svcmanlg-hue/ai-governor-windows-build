@@ -34,6 +34,29 @@ class TechNoteAccessibilityService : AccessibilityService() {
 
     private var lastPackage: String = ""
 
+    /** v0.6: STOP sets this; no further screen action runs until the next command. */
+    @Volatile
+    private var halted: Boolean = false
+
+    fun halt(reason: String = "STOP") {
+        halted = true
+    }
+
+    fun resume() {
+        halted = false
+    }
+
+    fun isHalted(): Boolean = halted
+
+    private fun haltedResult(): ControlResult = ControlResult(
+        false,
+        "STOP — 화면 동작 취소",
+        "STOP으로 화면 읽기·누르기·넘기기가 취소되었습니다. 다시 하려면 명령을 새로 내려 주세요.",
+        "STOP으로 화면 동작을 취소했습니다.",
+        "BLOCK",
+        stage = "CONTROL"
+    )
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         current = this
@@ -57,6 +80,7 @@ class TechNoteAccessibilityService : AccessibilityService() {
 
     // ------------------------------------------------------------------ public
     fun readScreen(): ControlResult {
+        if (halted) return haltedResult()
         val snap = snapshot()
         if (snap == null) return ControlResult.noScreen()
         if (snap.blocked) return blockedResult(snap)
@@ -87,6 +111,7 @@ class TechNoteAccessibilityService : AccessibilityService() {
     }
 
     fun click(target: String): ControlResult {
+        if (halted) return haltedResult()
         val keyword = AppNameMatcher.blockedCommandKeyword(target)
         if (keyword != null) {
             return ControlResult(
@@ -162,6 +187,7 @@ class TechNoteAccessibilityService : AccessibilityService() {
     }
 
     fun scroll(down: Boolean): ControlResult {
+        if (halted) return haltedResult()
         val snap = snapshot()
         if (snap == null) return ControlResult.noScreen()
         if (snap.blocked) return blockedResult(snap)
@@ -203,6 +229,7 @@ class TechNoteAccessibilityService : AccessibilityService() {
     }
 
     fun back(): ControlResult {
+        if (halted) return haltedResult()
         val snap = snapshot()
         if (snap != null && snap.blocked) return blockedResult(snap)
         val ok = performGlobalAction(GLOBAL_ACTION_BACK)
@@ -217,6 +244,7 @@ class TechNoteAccessibilityService : AccessibilityService() {
     }
 
     fun home(): ControlResult {
+        if (halted) return haltedResult()
         val snap = snapshot()
         if (snap != null && snap.blocked) return blockedResult(snap)
         val ok = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -357,31 +385,37 @@ class TechNoteAccessibilityService : AccessibilityService() {
 
     private fun findScrollable(snap: Snapshot): AccessibilityNodeInfo? = snap.scrollables.firstOrNull()
 
-    private fun tap(rect: Rect): Boolean = try {
-        val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-            .build()
-        dispatchGesture(gesture, null, null)
-    } catch (e: Exception) {
-        false
+    private fun tap(rect: Rect): Boolean {
+        if (halted) return false
+        return try {
+            val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (e: Exception) {
+            false
+        }
     }
 
-    private fun swipe(down: Boolean): Boolean = try {
-        val dm = resources.displayMetrics
-        val x = dm.widthPixels / 2f
-        val fromY = if (down) dm.heightPixels * 0.72f else dm.heightPixels * 0.30f
-        val toY = if (down) dm.heightPixels * 0.28f else dm.heightPixels * 0.74f
-        val path = Path().apply {
-            moveTo(x, fromY)
-            lineTo(x, toY)
+    private fun swipe(down: Boolean): Boolean {
+        if (halted) return false
+        return try {
+            val dm = resources.displayMetrics
+            val x = dm.widthPixels / 2f
+            val fromY = if (down) dm.heightPixels * 0.72f else dm.heightPixels * 0.30f
+            val toY = if (down) dm.heightPixels * 0.28f else dm.heightPixels * 0.74f
+            val path = Path().apply {
+                moveTo(x, fromY)
+                lineTo(x, toY)
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 260))
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (e: Exception) {
+            false
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 260))
-            .build()
-        dispatchGesture(gesture, null, null)
-    } catch (e: Exception) {
-        false
     }
 
     private fun blockedResult(snap: Snapshot): ControlResult = ControlResult(

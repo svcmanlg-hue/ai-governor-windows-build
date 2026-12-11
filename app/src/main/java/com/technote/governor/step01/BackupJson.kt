@@ -37,7 +37,8 @@ data class BackupEvidence(
     val targetPackage: String,
     val result: String,
     val sha256: String,
-    val device: String
+    val device: String,
+    val prevSha256: String = ""
 )
 
 object BackupJson {
@@ -54,16 +55,17 @@ object BackupJson {
         exportedAt: String,
         tasks: List<BackupTask>,
         memories: List<BackupMemory>,
-        evidence: List<BackupEvidence>
+        evidence: List<BackupEvidence>,
+        routines: List<BackupRoutine> = emptyList()
     ): String {
         val pending = compose(
             appVersion, versionCode, packageName, device, exportedAt,
-            tasks, memories, evidence, PENDING_HASH
+            tasks, memories, evidence, routines, PENDING_HASH
         )
         val hash = sha256Hex(pending)
         return compose(
             appVersion, versionCode, packageName, device, exportedAt,
-            tasks, memories, evidence, hash
+            tasks, memories, evidence, routines, hash
         )
     }
 
@@ -76,6 +78,7 @@ object BackupJson {
         tasks: List<BackupTask>,
         memories: List<BackupMemory>,
         evidence: List<BackupEvidence>,
+        routines: List<BackupRoutine>,
         hash: String
     ): String = buildString {
         append("{\n")
@@ -91,6 +94,7 @@ object BackupJson {
         append("    \"tasks_pending\": ").append(tasks.count { !it.done }).append(",\n")
         append("    \"tasks_done\": ").append(tasks.count { it.done }).append(",\n")
         append("    \"memories\": ").append(memories.size).append(",\n")
+        append("    \"routines\": ").append(routines.size).append(",\n")
         append("    \"evidence\": ").append(evidence.size).append("\n")
         append("  },\n")
 
@@ -121,6 +125,21 @@ object BackupJson {
         if (memories.isNotEmpty()) append("\n  ")
         append("],\n")
 
+        append("  \"routines\": [")
+        routines.forEachIndexed { i, r ->
+            if (i > 0) append(",")
+            append("\n    {")
+            append("\"id\": ").append(r.id).append(", ")
+            append("\"name\": ").append(str(r.name)).append(", ")
+            append("\"items\": ").append(str(r.items)).append(", ")
+            append("\"created_ms\": ").append(r.createdMs).append(", ")
+            append("\"last_done_ms\": ").append(r.lastDoneMs?.toString() ?: "null").append(", ")
+            append("\"last_done_day\": ").append(str(r.lastDoneDay))
+            append("}")
+        }
+        if (routines.isNotEmpty()) append("\n  ")
+        append("],\n")
+
         append("  \"evidence\": [")
         evidence.forEachIndexed { i, e ->
             if (i > 0) append(",")
@@ -133,6 +152,7 @@ object BackupJson {
             append("\"target_package\": ").append(str(e.targetPackage)).append(", ")
             append("\"result\": ").append(str(e.result)).append(", ")
             append("\"sha256\": ").append(str(e.sha256)).append(", ")
+            append("\"prev_sha256\": ").append(str(e.prevSha256)).append(", ")
             append("\"device\": ").append(str(e.device))
             append("}")
         }

@@ -15,7 +15,7 @@
             android:id="@+id/titleText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="통합 로컬 AI v0.5"
+            android:text="통합 로컬 AI v0.6"
             android:textColor="#102A14"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -25,7 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="하드웨어 자가점검 · 화면 읽기·앱 제어 · 사진 글자 읽기 · 할 일 · 기억 · 백업 · 화면+텍스트+음성 · 완전 오프라인"
+            android:text="안전 상태기계 · 해시체인 증거 · 5줄 현장 보고서 · 루틴·브리핑 · 화면 읽기·앱 제어 · 사진 글자 읽기 · 오프라인"
             android:textColor="#5A5A5A"
             android:textSize="12sp" />
 
@@ -125,7 +125,7 @@
             android:layout_height="58dp"
             android:layout_marginTop="8dp"
             android:backgroundTint="#C62828"
-            android:text="STOP  (음성인식 · 발화 즉시 취소)"
+            android:text="STOP  (멈춰/취소/중단 · 음성·연속실행·화면동작 즉시 취소)"
             android:textColor="#FFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -202,6 +202,34 @@
                 android:layout_weight="1"
                 android:text="백업"
                 android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/tabFieldButton"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:backgroundTint="#37474F"
+                android:text="현장 · 5줄 보고서"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/tabRoutineButton"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:backgroundTint="#37474F"
+                android:text="루틴 · 브리핑"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- 오늘 탭 -->
@@ -718,13 +746,269 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
+        <!-- 현장 탭 (v0.6) -->
+        <LinearLayout
+            android:id="@+id/sectionField"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="🔧 현장 — 명판/에러 OCR → 5줄 표준 보고서"
+                android:textColor="#102A14"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/reportInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:autofillHints=""
+                android:gravity="top"
+                android:hint="명판·에러코드 글자를 붙여넣으세요 (예: 모델 F873SW / Er FF)"
+                android:inputType="textMultiLine"
+                android:maxLines="6"
+                android:minLines="3"
+                android:textSize="15sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/makeReportButton"
+                    android:layout_width="0dp"
+                    android:layout_height="54dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#1B5E20"
+                    android:text="5줄 보고서 만들기"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/reportFromPhotoButton"
+                    android:layout_width="0dp"
+                    android:layout_height="54dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="사진 읽고 5줄"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/reportHeaderText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="5줄 보고서"
+                android:textColor="#102A14"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/reportText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="#FFFFFF"
+                android:fontFamily="monospace"
+                android:padding="10dp"
+                android:text="[1. 모델] …\n[2. 에러/증상] …\n[3. 예상원인] …\n[4. 점검순서] …\n[5. 조치메모] …"
+                android:textColor="#1A1A1A"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/copyReportButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="보고서 복사"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/saveReportMemoryButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:text="기억에 저장"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/speakReportButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:text="음성 안내"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="LG 오류코드 사전 (오프라인 내장)"
+                android:textColor="#102A14"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/codeInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:autofillHints=""
+                    android:hint="에러코드 (OE, dE1, Er FF, CH05)"
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/lookupCodeButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="6dp"
+                    android:text="조회"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/codeListButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="4dp"
+                    android:text="목록"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/codeResultText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="#FFFFFF"
+                android:padding="10dp"
+                android:text="코드를 입력하면 원인과 현장 점검 순서를 보여 줍니다."
+                android:textColor="#1A1A1A"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 루틴 탭 (v0.6) -->
+        <LinearLayout
+            android:id="@+id/sectionRoutine"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="8dp"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/briefingButton"
+                android:layout_width="match_parent"
+                android:layout_height="58dp"
+                android:backgroundTint="#1B5E20"
+                android:text="오늘 브리핑 (음성으로 듣기)"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/briefingText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="#FFFFFF"
+                android:padding="10dp"
+                android:text="브리핑을 누르면 오늘 루틴·할 일·기억·현장 기록을 한 번에 보여 주고 읽어 줍니다."
+                android:textColor="#1A1A1A"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/routineSummaryText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:textColor="#102A14"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:id="@+id/routinesContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="vertical" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/newRoutineInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:autofillHints=""
+                    android:hint="루틴 이름 (예: 저녁운동)"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:textSize="15sp" />
+
+                <EditText
+                    android:id="@+id/routineItemsInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1.3"
+                    android:autofillHints=""
+                    android:hint="항목 (쉼표로 구분)"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/addRoutineButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="4dp"
+                    android:text="등록"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </LinearLayout>
+
         <TextView
             android:id="@+id/footnoteText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
             android:layout_marginBottom="24dp"
-            android:text="※ OCR은 기기에 내장된 ML Kit 한국어 모델로 처리하며 인터넷 권한이 없습니다. 하드웨어 점검의 PASS/FAIL은 실기기(LG V50)에서 측정한 값이며, 이 화면에서 나온 값은 그 기기의 현재 상태입니다. 마이크 캡처·TTS·블루투스·접근성은 기기 설정(권한·Bluetooth·접근성)에 따라 NEEDS_PERMISSION/FAIL로 표시됩니다."
+            android:text="※ 모든 처리는 기기 안에서 이뤄지며 인터넷 권한이 없습니다. 5줄 보고서와 LG 오류코드 사전은 현장 참고용이므로 모델 매뉴얼 코드표를 먼저 확인하세요. STOP(멈춰/취소/중단)은 음성·연쇄 실행·화면 동작을 즉시 멈춥니다. 하드웨어 점검의 PASS/FAIL은 이 기기에서 측정한 현재 값이며, 마이크·TTS·블루투스·접근성은 기기 설정에 따라 NEEDS_PERMISSION/FAIL로 표시됩니다."
             android:textColor="#7A4B00"
             android:textSize="11sp" />
     </LinearLayout>

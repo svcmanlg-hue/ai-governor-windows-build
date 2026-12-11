@@ -19,7 +19,7 @@ sealed class FieldAction {
 
 object FieldCommandParser {
 
-    private val READ_WORDS = listOf("읽기", "읽어", "인식", "분석", "ocr")
+    private val READ_WORDS = listOf("읽기", "읽어", "읽고", "읽은", "인식", "분석", "ocr")
     private val PHOTO_WORDS = listOf("사진", "글자", "카메라", "갤러리", "앨범", "이미지")
     private val LAUNCH_TAILS = listOf("열어", "켜줘", "실행", "보여줘", "열어줘")
     private val BRAIN_PREFIXES =

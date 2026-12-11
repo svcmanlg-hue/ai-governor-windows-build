@@ -125,10 +125,24 @@ object ControlCommandParser {
 object CommandChain {
 
     private val CONNECTORS = listOf(
-        "그리고", "그다음에", "그다음", "한다음에", "한다음", "하고나서", "한후에"
+        "그리고", "그담에", "그러고", "그다음에", "그다음", "한다음에", "한다음", "하고나서", "한후에"
     )
 
-    const val MAX_STEPS = 4
+    /**
+     * v0.6: verb endings end a step while staying inside it,
+     * e.g. "사진 읽고 / 5줄 정리해서 기억해". A connector must be a whole word,
+     * so "보고서" or "확인하고" is never split.
+     */
+    private val VERB_ENDINGS = listOf(
+        "읽고", "읽은", "열고", "켜고", "찍고", "찾고", "누르고", "고르고",
+        "내리고", "올리고", "저장하고", "기억하고", "요약하고"
+    )
+
+    private val VERB_SPLIT = Regex(
+        "(?:^|\\s)(" + VERB_ENDINGS.joinToString("|") + ")(?=\\s|$)"
+    )
+
+    const val MAX_STEPS = 8
 
     fun split(raw: String): List<String> {
         var text = raw.trim()
@@ -136,17 +150,27 @@ object CommandChain {
         val parts = mutableListOf<String>()
         var guard = 0
         while (guard++ < MAX_STEPS) {
-            val hit = CONNECTORS
-                .mapNotNull { c -> text.indexOf(c, ignoreCase = true).let { i -> if (i > 0) c to i else null } }
-                .minByOrNull { it.second }
-            if (hit == null) break
-            val head = text.substring(0, hit.second).trim().trim(',', '/', '·')
-            val tail = text.substring(hit.second + hit.first.length).trim().trim(',', '/', '·')
+            val hit = splitAtConnector(text) ?: splitAtVerbEnding(text) ?: break
+            val head = hit.first.trim().trim(',', '/', '·')
+            val tail = hit.second.trim().trim(',', '/', '·')
             if (head.length < 2 || tail.length < 2) break
             parts.add(head)
             text = tail
         }
         parts.add(text.trim().trim(',', '/', '·'))
         return parts.filter { it.length >= 2 }.take(MAX_STEPS)
+    }
+
+    private fun splitAtConnector(text: String): Pair<String, String>? {
+        val hit = CONNECTORS
+            .mapNotNull { c -> text.indexOf(c, ignoreCase = true).let { i -> if (i > 0) c to i else null } }
+            .minByOrNull { it.second } ?: return null
+        return text.substring(0, hit.second) to text.substring(hit.second + hit.first.length)
+    }
+
+    private fun splitAtVerbEnding(text: String): Pair<String, String>? {
+        val m = VERB_SPLIT.find(text) ?: return null
+        val end = m.range.last + 1
+        return text.substring(0, end) to text.substring(end)
     }
 }
