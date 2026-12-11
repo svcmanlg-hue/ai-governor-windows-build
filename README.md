@@ -301,6 +301,8 @@ CI: `.github/workflows/android-build.yml`은 연결된 GitHub App에 `workflows`
 ./gradlew testDebugUnitTest       # VoiceOsUnitTest 포함
 ```
 APK는 약 136 MB 입니다(모델 264 MB를 deflate 한 자산 + arm64/armeabi-v7a libvosk·JNA).
+이 환경의 GitHub 업로드 한도(1회 약 50 MB) 때문에 릴리스 자산은 4조각 + `APK_JOIN_README.txt`로
+올렸습니다. 붙이면 원본과 바이트 단위로 같습니다(`SHA256SUMS.txt`).
 
 모델 zip(87 MB)은 저장소에 커밋하지 않았습니다. 풀린 `graph/HCLr.fst`(181 MB)가 GitHub
 파일당 100 MB 제한을 넘고, 87 MB zip 한 덩어리 push는 이 환경에서 `HTTP 413`으로 거부됩니다.
