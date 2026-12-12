@@ -236,6 +236,7 @@ class VoskSpeechEngine(context: Context) {
         private set
 
     @Volatile private var capturing = false
+    @Volatile private var continuousMode = false
     @Volatile private var activeRecorder: AudioRecord? = null
 
     private var model: Model? = null
@@ -297,12 +298,18 @@ class VoskSpeechEngine(context: Context) {
     }
 
     /**
-     * Starts one utterance. Returns false when the engine is not ready or the
+     * Starts listening. Returns false when the engine is not ready or the
      * microphone could not be opened — the caller then reports that honestly.
+     *
+     * [continuous] is the hands-free mode of v0.8: the microphone and the model
+     * stay open and every finished sentence is delivered through [onResult],
+     * one after another, with no button press between them. The caller pauses it
+     * with [cancel] while it thinks or speaks, then calls it again.
      */
-    fun startListening(): Boolean {
+    fun startListening(continuous: Boolean = false): Boolean {
         val rec = recognizer ?: return false
         if (capturing) return false
+        continuousMode = continuous
         val recorder = openRecorder() ?: run {
             statusText = "마이크를 열지 못했습니다"
             post { onError?.invoke("마이크를 열지 못했습니다 (다른 앱이 사용 중이거나 권한 없음)") }
@@ -310,7 +317,7 @@ class VoskSpeechEngine(context: Context) {
         }
         capturing = true
         activeRecorder = recorder
-        val thread = Thread({ captureLoop(rec, recorder) }, "vosk-capture")
+        val thread = Thread({ captureLoop(rec, recorder, continuous) }, "vosk-capture")
         thread.isDaemon = true
         thread.start()
         return true
@@ -343,7 +350,7 @@ class VoskSpeechEngine(context: Context) {
         model = null
     }
 
-    private fun captureLoop(rec: Recognizer, recorder: AudioRecord) {
+    private fun captureLoop(rec: Recognizer, recorder: AudioRecord, continuous: Boolean) {
         var finished = false
         var cancelledByUser = false
         var text = ""
@@ -367,17 +374,31 @@ class VoskSpeechEngine(context: Context) {
                 }
                 if (rec.acceptWaveForm(buffer, read)) {
                     text = VoskJson.text(rec.result)
-                    finished = true
-                    break
+                    rec.reset()
+                    if (text.isNotBlank()) postQuiet { onResult?.invoke(text) }
+                    sawSpeech = false
+                    silenceMs = 0
+                    if (!continuous) {
+                        finished = true
+                        break
+                    }
+                    continue
                 }
                 val partial = VoskJson.partial(rec.partialResult)
                 if (partial.isNotEmpty()) postQuiet { onPartial?.invoke(partial) }
                 if (sawSpeech && silenceMs >= END_SILENCE_MS) {
                     text = VoskJson.text(rec.finalResult)
-                    finished = true
-                    break
+                    rec.reset()
+                    sawSpeech = false
+                    silenceMs = 0
+                    if (text.isNotBlank()) postQuiet { onResult?.invoke(text) }
+                    if (!continuous) {
+                        finished = true
+                        break
+                    }
+                    continue
                 }
-                if (System.currentTimeMillis() - started >= MAX_LISTEN_MS) {
+                if (!continuous && System.currentTimeMillis() - started >= MAX_LISTEN_MS) {
                     text = VoskJson.text(rec.finalResult)
                     finished = true
                     break
@@ -400,6 +421,7 @@ class VoskSpeechEngine(context: Context) {
             }
             activeRecorder = null
             capturing = false
+            continuousMode = false
         }
         val failure = error
         val result = text

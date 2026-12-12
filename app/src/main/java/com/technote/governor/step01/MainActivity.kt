@@ -2409,6 +2409,8 @@ class MainActivity : AppCompatActivity() {
         allowlistText.text = buildString {
             append(governor.technologyNote())
             append("\n앱 실행은 \"이름 + 열어/켜줘\"로 말하면 됩니다. 금융 앱은 목록에서 제외되어 절대 실행되지 않습니다.")
+            // v0.8: on-device LLM attribution required by the model license.
+            append("\n로컬 AI: HyperCLOVA X SEED Text Instruct 0.5B (Q4_K_M) · llama.cpp · Powered by HyperCLOVA X")
         }
     }
 

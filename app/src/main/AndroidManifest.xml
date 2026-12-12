@@ -136,15 +136,30 @@
         android:theme="@style/Theme.Step01"
         tools:targetApi="34">
 
+        <!-- v0.8: the hands-free voice screen is the only launcher entry. It
+             needs nothing tapped: the app asks for the microphone once and then
+             listens, answers and speaks by itself. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".SimpleVoiceActivity"
             android:exported="true"
-            android:label="@string/app_name"
-            android:windowSoftInputMode="adjustResize">
+            android:label="@string/app_name_simple"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.Step01"
+            android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- v0.8: the full app (today/work/memory/backup + diagnostics) moved
+             behind the voice screen: no launcher icon, opened by voice ("설정").
+             Every developer log of v0.6/v0.7 lives here and nowhere else. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:windowSoftInputMode="adjustResize">
         </activity>
 
         <uses-library

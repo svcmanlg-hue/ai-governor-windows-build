@@ -14,3 +14,7 @@ dist/
 # v0.7: 87 MB 모델 zip은 tools/fetch-vosk-model.sh 로 받는다 (저장소 413/100MB 제한)
 model/*.zip
 model/*.zip.part
+
+# v0.8: 397 MB GGUF는 tools/fetch-llm-model.sh 로 받는다 (저장소 100MB/50MB 제한)
+model/*.gguf
+model/*.gguf.part

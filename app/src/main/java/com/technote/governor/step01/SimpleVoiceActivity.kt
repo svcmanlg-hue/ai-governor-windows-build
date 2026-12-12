@@ -1,0 +1,667 @@
+package com.technote.governor.step01
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
+
+/**
+ * v0.8.0-localai — the only screen most of the time.
+ *
+ * The user has no use of his arms: nothing here has to be tapped. The screen is
+ * a black, high-contrast HUD with one huge line of text, the app starts
+ * listening by itself, and every turn ends by itself:
+ *
+ *   준비 → 듣는 중 → (말이 끝남) → 생각 중 → 말하는 중 → 듣는 중 → …
+ *
+ * Listening is paused only while TTS is actually talking, then resumed with no
+ * touch. "예/아니오" and "1번/2번" answers are understood in code (VoiceChoice),
+ * app launches go through GovernorEngine, and every other sentence is answered
+ * by the on-device LLM (LocalLlm) and read out loud.
+ *
+ * Developer logs, hashes, SCO state and English diagnostics are NOT on this
+ * screen; they live in the settings/diagnostics screen (MainActivity), which
+ * opens by voice ("설정") or by a long press on the state line.
+ */
+class SimpleVoiceActivity : AppCompatActivity() {
+
+    // ---------------------------------------------------------------- views
+    private lateinit var root: LinearLayout
+    private lateinit var stateText: TextView
+    private lateinit var heardText: TextView
+    private lateinit var answerText: TextView
+    private lateinit var answerScroll: ScrollView
+    private lateinit var hintText: TextView
+    private lateinit var micButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var cameraButton: Button
+
+    // --------------------------------------------------------------- engines
+    private lateinit var tts: TtsSpeaker
+    private lateinit var vosk: VoskSpeechEngine
+    private lateinit var llm: LocalLlm
+    private lateinit var governor: GovernorEngine
+    private lateinit var bluetooth: BluetoothAudioHelper
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "voice-turn") }
+    private var micRetries = 0
+
+    // ---------------------------------------------------------------- state
+    private var bootStarted = false
+    private var booted = false
+    private var ttsSpeaking = false
+    private var llmBusy = false
+    private var generationSerial = 0
+    private var speakSerial = 0
+    private var lastAnswer = ""
+    private var pendingChoice: List<LaunchableApp>? = null
+    private var pausedByActivity = true
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result[Manifest.permission.RECORD_AUDIO] == true) {
+            startBoot()
+        } else {
+            val message = "마이크 허용이 필요합니다. 화면에 뜨는 허용을 한 번만 눌러 주세요."
+            showAnswer(message)
+            setState("마이크 권한 필요", COLOR_WARN)
+            speak(message)
+            main.postDelayed({ requestPermissionsIfNeeded() }, 20_000)
+        }
+    }
+
+    // ------------------------------------------------------------- lifecycle
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        buildUi()
+
+        tts = TtsSpeaker(this).also {
+            it.onSpeechDone = { main.post { onTtsFinished() } }
+            it.init()
+        }
+        vosk = VoskSpeechEngine(this).also { engine ->
+            engine.onStatus = { _, text -> runOnUiThread { if (!booted) setState(text, COLOR_IDLE) } }
+            engine.onPartial = { partial -> heardText.text = partial }
+            engine.onResult = { text -> main.post { onHeard(text) } }
+            engine.onError = { reason -> main.post { onListenError(reason) } }
+        }
+        llm = LocalLlm(this).also { model ->
+            model.onStatus = { _, text -> if (!booted) setState(text, COLOR_IDLE) }
+        }
+        governor = GovernorEngine(this)
+        bluetooth = BluetoothAudioHelper(this)
+        bluetooth.start()
+
+        setState("준비 중", COLOR_IDLE)
+        showAnswer("손대지 마세요. 말로만 쓰는 화면입니다.")
+        hintText.text = "준비되면 저절로 듣기 시작합니다"
+        requestPermissionsIfNeeded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        pausedByActivity = false
+        if (booted && !ttsSpeaking) main.postDelayed({ beginListening() }, 400)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pausedByActivity = true
+        pauseListening()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try {
+            vosk.release()
+        } catch (t: Throwable) {
+            // engine already gone
+        }
+        try {
+            llm.release()
+        } catch (t: Throwable) {
+            // engine already gone
+        }
+        tts.shutdown()
+        bluetooth.stopReceiver()
+        worker.shutdownNow()
+        main.removeCallbacksAndMessages(null)
+    }
+
+    // ------------------------------------------------------------------- boot
+    private fun requestPermissionsIfNeeded() {
+        val missing = mutableListOf<String>()
+        if (!has(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !has(Manifest.permission.BLUETOOTH_CONNECT)
+        ) {
+            missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (missing.isEmpty()) {
+            startBoot()
+            return
+        }
+        try {
+            permissionLauncher.launch(missing.toTypedArray())
+        } catch (t: Throwable) {
+            val message = "마이크 허용이 필요합니다. 설정에서 마이크를 허용해 주세요."
+            showAnswer(message)
+            setState("마이크 권한 필요", COLOR_WARN)
+            speak(message)
+        }
+    }
+
+    private fun has(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun startBoot() {
+        if (bootStarted) return
+        bootStarted = true
+        val firstTime = !VoskModelInstaller.isInstalled(this) || !LlmModelInstaller.isInstalled(this)
+        setState("준비 중", COLOR_IDLE)
+        speak(
+            if (firstTime) {
+                "시작합니다. 처음 한 번은 준비에 시간이 걸립니다. 조금만 기다려 주세요."
+            } else {
+                "시작합니다."
+            }
+        )
+        vosk.prepareAsync()
+        llm.prepareAsync()
+        pollReady()
+    }
+
+    private fun pollReady() {
+        main.postDelayed({
+            val voskDone = vosk.status == VoskStatus.READY || vosk.status == VoskStatus.FAILED
+            val llmDone = llm.status == LlmStatus.READY || llm.status == LlmStatus.FAILED
+            if (voskDone && llmDone) onEnginesReady() else pollReady()
+        }, 600)
+    }
+
+    private fun onEnginesReady() {
+        if (booted) return
+        booted = true
+        val hear = if (vosk.isReady()) {
+            "음성인식이 준비됐습니다."
+        } else {
+            "음성인식을 열지 못했습니다. " + vosk.statusText
+        }
+        val brain = if (llm.isReady()) {
+            "로컬 AI 준비됐습니다."
+        } else {
+            "로컬 AI는 아직 준비되지 않았습니다."
+        }
+        speak("$hear $brain 말씀하세요.")
+        if (!vosk.isReady()) retryVosk()
+    }
+
+    private fun retryVosk() {
+        main.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            if (vosk.isReady()) return@postDelayed
+            vosk.prepareAsync()
+            retryVosk()
+        }, 15_000)
+    }
+
+    // ------------------------------------------------------------- listening
+    private fun beginListening() {
+        if (pausedByActivity || isFinishing || isDestroyed) return
+        if (!booted || ttsSpeaking) return
+        // Never listen while the phone is still talking, or it hears itself.
+        if (tts.isSpeaking) return
+        if (!vosk.isReady()) {
+            setState("음성인식 준비 안 됨", COLOR_WARN)
+            return
+        }
+        val started = vosk.startListening(continuous = true)
+        if (started) {
+            micRetries = 0
+            setState("듣는 중", COLOR_LISTEN)
+            hintText.text = "말씀하세요. 끝나면 알아서 알아듣습니다"
+        } else if (micRetries++ < 6) {
+            main.postDelayed({ beginListening() }, 350)
+        } else {
+            setState("마이크를 열지 못했습니다", COLOR_WARN)
+            hintText.text = "멈춰라고 말하면 다시 시도합니다"
+        }
+    }
+
+    private fun pauseListening() {
+        try {
+            vosk.cancel()
+        } catch (t: Throwable) {
+            // already stopped
+        }
+    }
+
+    private fun resumeListening() {
+        if (pausedByActivity || isFinishing || isDestroyed) return
+        if (!booted || ttsSpeaking) return
+        main.postDelayed({ beginListening() }, 250)
+    }
+    private fun onListenError(reason: String) {
+        if (reason.contains("중단")) return
+        setState("다시 듣는 중", COLOR_WARN)
+        main.postDelayed({ resumeListening() }, 500)
+    }
+
+    // ----------------------------------------------------------------- a turn
+    private fun onHeard(text: String) {
+        val heard = text.trim()
+        heardText.text = if (heard.isEmpty()) "" else "들은 말 · $heard"
+        if (heard.isEmpty()) {
+            resumeListening()
+            return
+        }
+
+        // A pending "1번/2번, 예/아니오" question owns this sentence.
+        val choice = pendingChoice
+        if (choice != null && !LlmText.isStopCommand(heard)) {
+            handleChoice(heard, choice)
+            return
+        }
+
+        val plan = VoiceRouter.plan(heard)
+        when (plan.route) {
+            VoiceRouter.Route.EMPTY -> resumeListening()
+
+            VoiceRouter.Route.STOP -> stopEverything()
+
+            VoiceRouter.Route.SETTINGS -> {
+                speak("설정과 진단 화면을 엽니다.")
+                main.postDelayed({
+                    try {
+                        startActivity(Intent(this, MainActivity::class.java))
+                    } catch (t: Throwable) {
+                        speak("설정 화면을 열지 못했습니다.")
+                    }
+                }, 700)
+            }
+
+            VoiceRouter.Route.STATUS -> speak(statusSpeech())
+
+            VoiceRouter.Route.REPEAT -> {
+                if (lastAnswer.isBlank()) speak("아직 대답한 것이 없습니다.")
+                else speak(lastAnswer)
+            }
+
+            VoiceRouter.Route.CAMERA -> openCamera()
+
+            VoiceRouter.Route.APP_LIST -> speak(governor.appIndexSummary())
+
+            VoiceRouter.Route.APP_OPEN -> openApp(heard, plan.appQuery)
+
+            VoiceRouter.Route.QUESTION -> askLocalAi(heard)
+        }
+    }
+
+    private fun askLocalAi(question: String) {
+        if (llmBusy) {
+            // Barge-in: a new question replaces the one being answered.
+            generationSerial++
+            llm.cancel()
+        }
+        if (!llm.isReady()) {
+            speak("로컬 AI가 준비되지 않았습니다. " + shortReason(llm.statusText))
+            return
+        }
+        llmBusy = true
+        setState("생각 중", COLOR_THINK)
+        hintText.text = "잠깐 생각합니다. 멈추려면 멈춰라고 말하세요"
+        val serial = ++generationSerial
+        worker.execute {
+            val answer = llm.ask(question)
+            main.post {
+                if (serial != generationSerial) return@post
+                llmBusy = false
+                if (answer.isBlank()) {
+                    speak("대답을 만들지 못했습니다. " + shortReason(llm.statusText))
+                } else {
+                    lastAnswer = answer
+                    speak(answer)
+                }
+            }
+        }
+    }
+
+    private fun openApp(heard: String, query: String) {
+        val decision = governor.decide(heard)
+        when (decision.verdict) {
+            Verdict.ALLOW -> {
+                val intent = decision.launchIntent
+                if (intent != null) {
+                    try {
+                        startActivity(intent)
+                        speak("${decision.label} 열었습니다.")
+                    } catch (t: Throwable) {
+                        speak("${decision.label} 앱을 열지 못했습니다.")
+                    }
+                } else {
+                    speak("${decision.label} 실행 화면을 찾지 못했습니다.")
+                }
+            }
+
+            Verdict.BLOCK -> speak("금융이나 결제 앱은 말로 열지 않습니다.")
+
+            Verdict.FAIL -> {
+                val candidates = governor.appCandidates(heard, 3)
+                if (candidates.size >= 2) {
+                    askChoice(candidates)
+                } else if (candidates.size == 1) {
+                    val only = candidates.first()
+                    speak("${only.label} 앱을 찾았습니다. 맞으면 예, 아니면 아니오라고 말하세요.")
+                    pendingChoice = candidates
+                } else {
+                    speak("그 이름의 앱을 찾지 못했습니다. " + shortReason(query))
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- choices
+    private fun askChoice(candidates: List<LaunchableApp>) {
+        pendingChoice = candidates
+        speak(VoiceChoice.question(candidates.map { it.label }))
+    }
+
+    private fun handleChoice(heard: String, candidates: List<LaunchableApp>) {
+        val result = VoiceChoice.parse(heard, candidates.size)
+        when (result.kind) {
+            VoiceChoice.Kind.NUMBER -> {
+                pendingChoice = null
+                launchCandidate(candidates[result.number - 1])
+            }
+
+            VoiceChoice.Kind.YES -> {
+                pendingChoice = null
+                launchCandidate(candidates.first())
+            }
+
+            VoiceChoice.Kind.NO -> {
+                pendingChoice = null
+                speak("알겠습니다. 취소했습니다.")
+            }
+
+            VoiceChoice.Kind.NONE -> {
+                val plan = VoiceRouter.plan(heard)
+                if (plan.route == VoiceRouter.Route.QUESTION || plan.route == VoiceRouter.Route.APP_OPEN) {
+                    pendingChoice = null
+                    onHeard(heard)
+                    return
+                }
+                speak("다시 말해 주세요. " + VoiceChoice.question(candidates.map { it.label }))
+            }
+        }
+    }
+
+    private fun launchCandidate(app: LaunchableApp) {
+        try {
+            startActivity(governor.launchIntentFor(app))
+            speak("${app.label} 열었습니다.")
+        } catch (t: Throwable) {
+            speak("${app.label} 앱을 열지 못했습니다.")
+        }
+    }
+
+    // ------------------------------------------------------------------ stop
+    private fun stopEverything() {
+        generationSerial++
+        llm.cancel()
+        speakSerial++
+        ttsSpeaking = false
+        tts.stop()
+        pauseListening()
+        llmBusy = false
+        setState("멈춤", COLOR_STOP)
+        main.postDelayed({ speak("멈췄습니다.") }, 120)
+    }
+
+    // ------------------------------------------------------------------ speak
+    private fun speak(text: String) {
+        val spoken = SubtitleHud.clean(text)
+        if (spoken.isEmpty()) {
+            resumeListening()
+            return
+        }
+        pauseListening()
+        ttsSpeaking = true
+        setState("말하는 중", COLOR_SPEAK)
+        showAnswer(spoken)
+        HudMirror.publish(this, "말하는 중", heardText.text.toString().removePrefix("들은 말 · "), spoken)
+        val serial = ++speakSerial
+        val useSco = bluetooth.isScoConnected()
+        tts.speak(spoken, useSco)
+        // Watchdog: if the TTS engine never reports "done" (no voice, killed),
+        // listening must still come back by itself.
+        val estimated = (1_500 + spoken.length * 180L).coerceAtMost(20_000L)
+        main.postDelayed({
+            if (serial == speakSerial && ttsSpeaking) {
+                ttsSpeaking = false
+                resumeListening()
+            }
+        }, estimated)
+    }
+
+    private fun onTtsFinished() {
+        if (!ttsSpeaking) {
+            if (booted) resumeListening()
+            return
+        }
+        ttsSpeaking = false
+        resumeListening()
+    }
+
+    // ------------------------------------------------------------------ camera
+    private fun openCamera() {
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+        try {
+            startActivity(intent)
+            speak("카메라를 열었습니다. 사진은 화면을 눌러 찍어야 합니다.")
+        } catch (t: Throwable) {
+            speak("카메라를 열지 못했습니다.")
+        }
+    }
+
+    // ------------------------------------------------------------------- hud
+    private fun setState(label: String, color: Int) {
+        stateText.text = "● $label"
+        stateText.setTextColor(color)
+        HudMirror.publish(this, label, "", answerText.text.toString())
+    }
+
+    private fun showAnswer(text: String) {
+        answerText.text = text
+        root.post { scrollToTop() }
+    }
+
+    private fun scrollToTop() {
+        answerScroll.scrollTo(0, 0)
+    }
+
+    private fun statusSpeech(): String = buildString {
+        append("지금은 ")
+        append(stateText.text.toString().removePrefix("● ").trim().ifEmpty { "대기" })
+        append(" 상태입니다. ")
+        append(if (llm.isReady()) "로컬 AI는 준비됐습니다. " else "로컬 AI는 준비되지 않았습니다. ")
+        if (lastAnswer.isNotBlank()) append("마지막 대답은 ").append(SubtitleHud.clip(lastAnswer, 60)).append(" 입니다.")
+        else append("아직 대답한 것이 없습니다.")
+    }
+
+    private fun shortReason(text: String): String {
+        val cleaned = SubtitleHud.clean(text)
+        return SubtitleHud.clip(cleaned, 60)
+    }
+
+    // -------------------------------------------------------------------- ui
+    private fun buildUi() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(18), dp(20), dp(18), dp(12))
+        }
+
+        stateText = TextView(this).apply {
+            textSize = 32f
+            setTextColor(COLOR_IDLE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            // Voice is the normal way into settings; this long press is for a
+            // helper standing next to the phone.
+            setOnLongClickListener {
+                try {
+                    startActivity(Intent(this@SimpleVoiceActivity, MainActivity::class.java))
+                } catch (t: Throwable) {
+                    // ignore
+                }
+                true
+            }
+        }
+
+        heardText = TextView(this).apply {
+            textSize = 24f
+            setTextColor(Color.parseColor("#BBBBBB"))
+            maxLines = 3
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(6))
+        }
+
+        answerText = TextView(this).apply {
+            textSize = 44f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setLineSpacing(dp(6).toFloat(), 1.0f)
+        }
+        val scroll = ScrollView(this).apply { setBackgroundColor(Color.BLACK) }
+        scroll.addView(answerText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        answerScroll = scroll
+
+        hintText = TextView(this).apply {
+            textSize = 22f
+            setTextColor(Color.parseColor("#888888"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(8))
+        }
+
+        micButton = Button(this).apply {
+            text = "말하기"
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#1565C0"))
+            }
+            setOnClickListener {
+                if (vosk.isListening()) {
+                    pauseListening()
+                    setState("쉬는 중", COLOR_IDLE)
+                } else {
+                    ttsSpeaking = false
+                    tts.stop()
+                    beginListening()
+                }
+            }
+        }
+
+        stopButton = Button(this).apply {
+            text = "멈춰"
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#B71C1C"))
+            }
+            setOnClickListener { stopEverything() }
+        }
+
+        cameraButton = Button(this).apply {
+            text = "카메라"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#37474F"))
+            }
+            setOnClickListener { openCamera() }
+        }
+
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(stopButton, LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginEnd = dp(8) })
+            addView(cameraButton, LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(8) })
+        }
+
+        root.addView(stateText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        root.addView(heardText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        root.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        root.addView(hintText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        root.addView(micButton, LinearLayout.LayoutParams(dp(170), dp(170)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(10)
+        })
+        root.addView(buttonRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        setContentView(root)
+
+        try {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
+        } catch (t: Throwable) {
+            // older window manager: full screen is a bonus, not a requirement
+        }
+    }
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics
+    ).toInt()
+
+    companion object {
+        private val COLOR_LISTEN = Color.parseColor("#69F0AE")
+        private val COLOR_THINK = Color.parseColor("#FFD54F")
+        private val COLOR_SPEAK = Color.parseColor("#4FC3F7")
+        private val COLOR_STOP = Color.parseColor("#FF8A80")
+        private val COLOR_WARN = Color.parseColor("#FFAB40")
+        private val COLOR_IDLE = Color.parseColor("#B0BEC5")
+    }
+}

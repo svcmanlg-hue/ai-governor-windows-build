@@ -1,4 +1,5 @@
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 plugins {
@@ -62,6 +63,76 @@ val unpackVoskModel = tasks.register("unpackVoskModel") {
 
 tasks.named("preBuild") { dependsOn(unpackVoskModel) }
 
+/**
+ * v0.8.0-localai: the on-device Korean LLM (HyperCLOVA X SEED Text Instruct
+ * 0.5B, Q4_K_M, GGUF — NAVER's Korean-first small model).
+ *
+ * Same rule as the Vosk model: the 368 MB .gguf is NOT in the repository
+ * (GitHub rejects >100 MB files and this environment's push is capped at
+ * 50 MB); tools/fetch-llm-model.sh downloads it with a fixed SHA-256. The APK
+ * carries assets/llm/model.gguf, so the phone downloads nothing and the app
+ * still needs no INTERNET permission.
+ *
+ * The model license requires its text and attribution to travel with the
+ * model, so the license is staged into assets/llm next to the weights.
+ */
+val llmModelFile: File = rootProject.file("model/hyperclovax-seed-0.5b-instruct-q4_k_m.gguf")
+val llmLicenseFile: File = rootProject.file("model/HYPERCLOVAX-LICENSE.txt")
+val llmAssetRoot = layout.buildDirectory.dir("generated/llmAssets")
+val llmAssetDir = layout.buildDirectory.dir("generated/llmAssets/llm")
+val llmModelUuid = "hyperclovax-seed-0.5b-instruct-q4km-v080"
+
+fun sha256Of(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(1 shl 20)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+val stageLlmModel = tasks.register("stageLlmModel") {
+    group = "build"
+    description = "Stage model/hyperclovax-seed-0.5b-instruct-q4_k_m.gguf into APK assets/llm (stored, not deflated)"
+    inputs.file(llmModelFile)
+    inputs.file(llmLicenseFile)
+    outputs.dir(llmAssetDir)
+    doLast {
+        if (!llmModelFile.exists()) {
+            throw GradleException(
+                "missing ${llmModelFile.path} — run tools/fetch-llm-model.sh first\n" +
+                    "  (curl -L -o model/hyperclovax-seed-0.5b-instruct-q4_k_m.gguf " +
+                    "https://huggingface.co/mradermacher/HyperCLOVAX-SEED-Text-Instruct-0.5B-GGUF/resolve/main/" +
+                    "HyperCLOVAX-SEED-Text-Instruct-0.5B.Q4_K_M.gguf)"
+            )
+        }
+        val target = llmAssetDir.get().asFile
+        target.deleteRecursively()
+        target.mkdirs()
+        llmModelFile.copyTo(File(target, "model.gguf"), overwrite = true)
+        File(target, "uuid").writeText(llmModelUuid)
+        val sha = sha256Of(File(target, "model.gguf"))
+        File(target, "model.sha256").writeText("$sha  model.gguf\n")
+        if (llmLicenseFile.exists()) {
+            llmLicenseFile.copyTo(File(target, "LICENSE-hyperclovax.txt"), overwrite = true)
+        }
+        File(target, "NOTICE.txt").writeText(
+            "HyperCLOVA X SEED Model is licensed under the HyperCLOVA X SEED Model License Agreement, " +
+                "Copyright (c) NAVER Corp. All Rights Reserved.\n" +
+                "Model: HyperCLOVA X SEED Text Instruct 0.5B (Q4_K_M GGUF), quantized by mradermacher.\n" +
+                "Powered by HyperCLOVA X.\n" +
+                "Runtime: llama.cpp v1.1.1 (MIT). Speech: Vosk + vosk-model-small-ko-0.22 (Apache-2.0).\n"
+        )
+        logger.lifecycle("llm assets: model.gguf ${llmModelFile.length()} bytes, sha256=$sha")
+    }
+}
+
+tasks.named("preBuild") { dependsOn(stageLlmModel) }
+
 android {
     namespace = "com.technote.governor.step01"
     compileSdk = 34
@@ -91,14 +162,25 @@ android {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7.0-voiceos"
+        versionCode = 8
+        versionName = "0.8.0-localai"
+
+        // v0.8 ships llama.cpp v1.1.1 built for arm64-v8a only (S26, S25,
+        // LG VELVET are all 64-bit). Building 32-bit copies of ggml for a
+        // 0.6B model would add ~7 MB and no device in use needs it.
+        ndkVersion = "27.1.12297006"
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static")
+                cppFlags += listOf("-O3", "-fno-exceptions", "-fno-rtti")
+            }
+        }
 
         // The bundled OCR pipeline and the Vosk libs ship a native library per
         // ABI. Real phones (LG VELVET, Galaxy S25/S26) are arm64; 32-bit arm is
         // kept for older devices. x86/x86_64 copies would add ~19 MB for nothing.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -129,10 +211,24 @@ android {
         freeCompilerArgs = freeCompilerArgs + "-Xsam-conversions=class"
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.30.5"
+        }
+    }
+
+    androidResources {
+        // The GGUF is already dense: deflating it would only slow the build.
+        noCompress += listOf("gguf")
+    }
+
     sourceSets {
         getByName("main") {
             // v0.7: assets/vosk-ko comes from model/vosk-model-small-ko-0.22.zip
             assets.srcDir(voskAssetRoot)
+            // v0.8: assets/llm/model.gguf comes from model/qwen3-0.6b-q4_k_m.gguf
+            assets.srcDir(llmAssetRoot)
         }
     }
 

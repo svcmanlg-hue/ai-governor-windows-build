@@ -175,6 +175,24 @@ class GovernorEngine(private val context: Context) {
 
     fun isBlockedLabel(label: String): Boolean = AppNameMatcher.isBlockedLabel(label)
 
+    /**
+     * v0.8 hands-free: the best name matches as real app objects, so the voice
+     * screen can read "1번 카카오톡, 2번 카카오페이…" and act on the answer.
+     * Empty when nothing matches.
+     */
+    fun appCandidates(rawCommand: String, limit: Int = 3): List<LaunchableApp> {
+        val query = AppNameMatcher.extractQuery(rawCommand)
+        if (query.length < 2) return emptyList()
+        val matches = matchApp(query)
+        if (matches.isEmpty()) return emptyList()
+        val topScore = matches.first().score
+        return matches
+            .filter { it.score == topScore }
+            .filterNot { isBlockedPackage(it.packageName) || isBlockedLabel(it.label) }
+            .distinctBy { it.packageName }
+            .take(limit.coerceAtLeast(1))
+    }
+
     fun launchIntentFor(app: LaunchableApp): Intent =
         Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)

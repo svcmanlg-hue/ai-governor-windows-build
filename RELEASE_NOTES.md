@@ -1,3 +1,120 @@
+# TechNote v0.8.0-localai — 릴리스 노트
+
+버전 `0.8.0-localai` (versionCode 8) · 패키지 `com.technote.governor.step01`
+기준선: `svcmanlg-hue/ai-governor-windows-build` (v0.7.0-voiceos `a562b4d` 위)
+빌드 시각: 2026-12-12 20:48 KST
+
+## 한 줄
+
+**인터넷 없이 폰 안에서 도는 진짜 한국어 LLM(HyperCLOVA X SEED 0.5B)을 넣고, 손을 대지 않아도
+말로만 시작하고 말로만 멈추는 화면 하나로 바꿨습니다.**
+
+## 1. 진짜 온디바이스 로컬 AI (가짜 응답 없음)
+
+| 항목 | 값 |
+|---|---|
+| 엔진 | llama.cpp **v1.1.1** (Android NDK 27.1, arm64-v8a, OpenMP off) |
+| 모델 | **HyperCLOVA X SEED Text Instruct 0.5B**, Q4_K_M GGUF (네이버, 한국어 우선) |
+| 모델 파일 | 368,182,560 bytes · SHA-256 `a3c309d7d17621bb3d2d2bc91f76521db568f6249c61638e035b8c09e2b2ddbe` |
+| 들어가는 곳 | APK `assets/llm/model.gguf` (무압축 저장) → 첫 실행 때 `files/llm/model.gguf`로 복사 후 SHA-256 재검증 |
+| 네이티브 | `libtechnotellm.so`(JNI 다리) + `libllama.so` `libggml.so` `libggml-cpu.so` `libggml-base.so` |
+| 대화 형식 | ChatML (`<|im_start|>system … <|im_end|>`, `<|im_start|>assistant`) — 모델 GGUF 템플릿과 같은 바이트를 `LlmText.kt`가 만듦 |
+| 인터넷 | **`INTERNET` 권한 0건** (aapt로 확인). 폰은 아무것도 내려받지 않음 |
+
+- v0.6/v0.7의 실패 원인이던 "고정 명령어만 알아듣기"를 없앴습니다. 앱 실행·멈춤·상태처럼
+  **코드가 확실히 아는 일만 코드가 처리**하고, 나머지 모든 문장은 로컬 LLM이 한국어로 답합니다.
+  `VoiceRouter`가 그 경계이고, "거지 같은 거는 뭐야 이게"가 앱 이름으로 오인되지 않는 것을
+  단위 테스트로 고정했습니다.
+- 모델이 실패하면 **실패한 이유를 그대로 말합니다.** 지어낸 답으로 넘어가지 않습니다.
+
+## 2. 손을 대지 않는 연속 음성 (팔을 쓸 수 없는 사용자 기준)
+
+- 앱을 열면 권한 확인 후 **스스로 듣기 시작**하고, 한 번 말이 끝나면 답하고, 답이 끝나면
+  **저절로 다시 듣습니다.** 버튼을 누를 일이 없습니다.
+- **TTS가 말하는 동안에만** 마이크를 멈추고(자기 목소리를 듣지 않게), 발화가 끝나는 즉시
+  다시 듣습니다. TTS가 '끝' 신호를 못 보내는 경우를 대비해 글자 수 기준 감시 타이머가 있고,
+  `tts.isSpeaking`이면 절대 듣기를 시작하지 않습니다.
+- **말로 하는 선택**: 애매한 앱 이름은 "1번 카카오톡, 2번 카톡. 번호로 말해 주세요"라고 묻고
+  `1번 / 일 번 / 첫 번째 / 둘` 같은 대답을 알아듣습니다. 예/아니오도 받습니다(`VoiceChoice`).
+- **STOP**: `멈춰 / 그만 / 정지 / 중지 / 스톱` → 생성 중단·TTS 정지·듣기 중단을 한 번에.
+- 화면에는 `듣는 중 / 생각 중 / 말하는 중 / 멈춤`만 크게 나옵니다.
+
+## 3. AI 안경식 큰 글씨 HUD (미러링 준비)
+
+- 기본 화면: **검은 배경 + 44sp 굵은 흰 글씨** 한 덩어리, 위에 들은 말, 아래에 큰 상태.
+- 같은 문장을 두 곳에 동시에 내보냅니다:
+  - 파일 `files/hud/current.txt`, `files/hud/last-answer.txt`
+  - 브로드캐스트 `com.technote.governor.HUD_UPDATE` (`state`, `heard`, `text`, `ts`)
+- 즉, 지금 화면의 글자와 안경/모니터로 보낼 글자가 **항상 같은 문자열**입니다.
+  실제 안경 페어링은 아직 없습니다(UNVERIFIED).
+
+## 4. 개발자 로그 제거
+
+- v0.6 스크린샷에서 화나게 했던 `STT: 사용 가능… 전이 8회… 증거 체인… SCO 끊김… SM-S942N`
+  같은 영어 디버그 줄과 버튼 더미는 **기본 화면에서 전부 사라졌습니다.**
+- 전체 기능(오늘/작업/기억/백업)과 진단 정보는 `설정`이라고 말하거나 상태 줄을 길게 눌러
+  들어가는 별도 화면(`MainActivity`)에만 있습니다. 런처 아이콘도 하나입니다.
+
+## 검증한 것 (이 작업 환경에서 실제로 확인)
+
+```
+./gradlew :app:assembleDebug      → BUILD SUCCESSFUL
+./gradlew :app:testDebugUnitTest  → 113 tests, 0 failures
+./gradlew :app:lintDebug          → 0 errors, 182 warnings (전부 스타일/버전 안내)
+aapt2 dump badging                → versionCode 8, versionName 0.8.0-localai,
+                                    launchable SimpleVoiceActivity, native-code arm64-v8a,
+                                    android.permission.INTERNET 0건
+merged manifest                   → RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH(≤30),
+                                    BLUETOOTH_ADMIN(≤30), BLUETOOTH_CONNECT,
+                                    ACCESS_NETWORK_STATE, QUERY_ALL_PACKAGES
+APK                               → 524,239,273 bytes
+  assets/llm/model.gguf           368,182,560 (stored)
+  assets/llm/LICENSE-hyperclovax.txt / NOTICE.txt / model.sha256 / uuid
+  assets/vosk-ko/*                264,364,749 (deflated → 87 MB)
+  lib/arm64-v8a/libtechnotellm.so JNI 심볼 7개 export 확인 (llvm-readelf)
+  lib/arm64-v8a/libllama.so, libggml*.so, libvosk.so, libmlkit_google_ocr_pipeline.so
+```
+
+추가로 **같은 모델·같은 프롬프트를 x86 리눅스에서 실제로 돌려** 한국어 답이 나오는 것을
+확인했습니다(llama.cpp 1.1.1-dev 빌드 b13171, 4스레드):
+
+| 질문 | 실제 출력 |
+|---|---|
+| 에어컨 실외기에서 물이 새면 어떻게 해 | "에어컨 실외기에서 물이 새면 즉시 전문가에게 점검을 받아야 합니다. …" |
+| 너는 누구야 | "저는 이성문님의 휴대폰 안에서 인터넷 없이 혼자 돌아가는 비서입니다. …" |
+| 물 새는 거 고치는 방법 알려줘 | "… 물이 새는 부위를 확인해야 해. …" |
+
+## 검증하지 못한 것 (UNVERIFIED — 실기기 필요)
+
+- S26(SM-S942N)에서의 **토큰 생성 속도**(x86 4스레드 참고값: 초당 71~85토큰, 폰은 더 느림)
+- 첫 실행 모델 복사(약 630 MB) 시간과 저장공간 여유
+- Vosk 연속 듣기 루프가 실제 마이크·블루투스 이어폰에서 끊기지 않는지
+- TTS 시작/끝 신호와 재청취 타이밍이 겹치지 않는지
+- 블루투스 SCO(마이크/이어폰) 음성 경로
+- 안경·모니터 미러링(채널만 준비)
+
+## 알려진 한계
+
+1. **0.5B 모델의 한계**: 한국어 문장은 자연스럽지만 사실관계는 틀릴 수 있습니다(날씨·뉴스는
+   알 수 없다고 답하도록 프롬프트로 눌렀지만 100% 지켜지지 않음). 앱 실행·OCR·기억·상태처럼
+   결과가 중요한 동작은 모델을 거치지 않습니다.
+2. **APK 크기**: 이 작업 환경은 파일 하나가 512 MiB를 넘으면 저장할 수 없습니다. 1.5B 모델
+   (APK 1.2 GB)은 만들 수 없어 0.5B를 넣었습니다. 더 큰 모델은 "앱과 모델을 따로 배포"하는
+   방식이 필요합니다.
+3. 첫 실행에 마이크 권한을 **한 번은 손으로** 허용해야 합니다(안드로이드 시스템 대화상자).
+   그 뒤로는 손이 필요 없습니다.
+4. 카메라 촬영은 안드로이드 카메라 앱을 여는 방식이라 셔터는 눌러야 합니다.
+
+## 라이선스 고지
+
+- HyperCLOVA X SEED Text Instruct 0.5B — HyperCLOVA X SEED Model License Agreement,
+  Copyright © NAVER Corp. **Powered by HyperCLOVA X.**
+  라이선스 전문 `model/HYPERCLOVAX-LICENSE.txt` 및 APK `assets/llm/LICENSE-hyperclovax.txt`.
+- llama.cpp v1.1.1 — MIT. Vosk / vosk-model-small-ko-0.22 — Apache-2.0.
+
+
+---
+
 ## 통합 로컬 AI v0.6 — `0.6.0-lifeos` (debug APK)
 
 ### 다운로드

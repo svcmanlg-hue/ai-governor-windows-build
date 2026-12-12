@@ -21,6 +21,16 @@ class TtsSpeaker(private val context: Context) : TextToSpeech.OnInitListener {
 
     var onStatusChanged: (() -> Unit)? = null
 
+    /**
+     * v0.8 hands-free: the caller stops listening while TTS talks and starts
+     * again the moment it finishes. These two callbacks are that hand-off.
+     */
+    var onSpeechStart: (() -> Unit)? = null
+    var onSpeechDone: (() -> Unit)? = null
+
+    @Volatile var isSpeaking: Boolean = false
+        private set
+
     private var tts: TextToSpeech? = null
     private var ready = false
     private var pendingUtterance: String? = null
@@ -53,13 +63,22 @@ class TtsSpeaker(private val context: Context) : TextToSpeech.OnInitListener {
             engine?.setSpeechRate(0.95f)
             engine?.setPitch(1.0f)
             engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
+                override fun onStart(utteranceId: String?) {
+                    isSpeaking = true
+                    onSpeechStart?.invoke()
+                }
+
                 override fun onDone(utteranceId: String?) {
+                    isSpeaking = false
                     onStatusChanged?.invoke()
+                    onSpeechDone?.invoke()
                 }
 
                 @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) = Unit
+                override fun onError(utteranceId: String?) {
+                    isSpeaking = false
+                    onSpeechDone?.invoke()
+                }
             })
         } catch (e: Exception) {
             // keep going; TTS still usable
@@ -73,10 +92,14 @@ class TtsSpeaker(private val context: Context) : TextToSpeech.OnInitListener {
 
     fun speak(text: String, useVoiceCommunication: Boolean) {
         val engine = tts
+        if (text.isBlank()) return
         if (engine == null || !ready) {
             pendingUtterance = text
             lastSpoken = text
+            isSpeaking = false
             onStatusChanged?.invoke()
+            // No engine: still tell the hands-free loop the turn is over.
+            onSpeechDone?.invoke()
             return
         }
         val usage = if (useVoiceCommunication) {
@@ -93,13 +116,17 @@ class TtsSpeaker(private val context: Context) : TextToSpeech.OnInitListener {
             )
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gov-${System.currentTimeMillis()}")
             lastSpoken = text
+            isSpeaking = true
         } catch (e: Exception) {
             lastSpoken = "TTS 오류: ${e.javaClass.simpleName}"
+            isSpeaking = false
+            onSpeechDone?.invoke()
         }
     }
 
     fun stop() {
         pendingUtterance = null
+        isSpeaking = false
         try {
             tts?.stop()
         } catch (e: Exception) {

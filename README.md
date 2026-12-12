@@ -1,4 +1,29 @@
-# 통합 로컬 AI v0.6 — 안전 상태기계 · 해시체인 증거 · 5줄 현장 보고서 · 루틴·브리핑 · 화면 읽기 · 앱 제어 · 오프라인
+# 통합 로컬 AI v0.8 — 진짜 온디바이스 한국어 LLM · 손 안 대는 연속 음성 · 큰 글씨 HUD
+
+`app-debug.apk` → 배포 자산 이름 **TechNote_DEVICE_TEST_LG_VELVET.apk** (또는 `TechNote_S26_v0.8.0-localai.apk`)
+버전: `0.8.0-localai` (versionCode 8) · 패키지: `com.technote.governor.step01`
+
+**v0.8.0-localai (2026-12-12)** — v0.7(`a562b4d`) 위에 올린 단일 기준선 빌드입니다.
+
+- **진짜 로컬 LLM**: llama.cpp v1.1.1 + HyperCLOVA X SEED Text Instruct 0.5B (Q4_K_M GGUF)를
+  APK 안에 넣었습니다. `assets/llm/model.gguf`(368,182,560 bytes, SHA-256
+  `a3c309d7…2ddbe`), `files/llm/`로 한 번 복사한 뒤 다시 해시 검증합니다.
+  **`INTERNET` 권한 0건** — 폰은 아무것도 내려받지 않습니다. 자세한 내용은
+  `dist/RELEASE_NOTES_v0.8.0-localai.md`.
+- **손 안 대는 음성**: 앱을 열면 스스로 듣고, 답하고, 다시 듣습니다. TTS가 말하는 동안에만
+  마이크를 쉬고, 발화가 끝나면 저절로 재청취합니다. `예/아니오`, `1번/2번` 선택도 말로 합니다.
+- **큰 글씨 HUD**: 검은 배경 + 44sp 글씨. 같은 문자열을 `files/hud/current.txt`와
+  브로드캐스트 `com.technote.governor.HUD_UPDATE`로 내보내 안경·모니터 미러링에 대비합니다.
+- **개발자 로그 제거**: 기본 화면에는 영어 디버그 줄이 없습니다. 전체 기능·진단은 `설정`이라고
+  말하거나 상태 줄을 길게 눌러 들어갑니다(별도 화면, 런처 아이콘 하나).
+- 검증: `assembleDebug` 성공 · 단위 테스트 113개 통과 · `lintDebug` 0 errors · APK 524,239,273 bytes.
+  실기기(S26) 추론 속도·연속 듣기·TTS 타이밍·블루투스 SCO는 **UNVERIFIED**입니다.
+- 모델 라이선스: HyperCLOVA X SEED Model License Agreement (Copyright © NAVER Corp.),
+  **Powered by HyperCLOVA X.** 전문은 `model/HYPERCLOVAX-LICENSE.txt`와 APK `assets/llm/` 안에 있습니다.
+
+---
+
+## (이전 기록) 통합 로컬 AI v0.6 — 안전 상태기계 · 해시체인 증거 · 5줄 현장 보고서 · 루틴·브리핑 · 화면 읽기 · 앱 제어 · 오프라인
 
 `app-debug.apk` → 배포 자산 이름 **TechNote_DEVICE_TEST_LG_VELVET.apk**
 버전: `0.6.0-lifeos` (versionCode 6) · 패키지: `com.technote.governor.step01`
