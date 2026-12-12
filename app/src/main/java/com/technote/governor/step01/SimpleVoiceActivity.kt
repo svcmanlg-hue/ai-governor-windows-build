@@ -245,8 +245,12 @@ class SimpleVoiceActivity : AppCompatActivity() {
         } else if (micRetries++ < 6) {
             main.postDelayed({ beginListening() }, 350)
         } else {
-            setState("마이크를 열지 못했습니다", COLOR_WARN)
-            hintText.text = "멈춰라고 말하면 다시 시도합니다"
+            // The app must never stay deaf after a phone call took the mic:
+            // keep trying slowly instead of giving up silently.
+            setState("마이크 기다리는 중", COLOR_WARN)
+            hintText.text = "마이크를 다시 잡는 중입니다"
+            micRetries = 0
+            main.postDelayed({ beginListening() }, 5_000)
         }
     }
 
@@ -460,6 +464,9 @@ class SimpleVoiceActivity : AppCompatActivity() {
         val estimated = (1_500 + spoken.length * 180L).coerceAtMost(20_000L)
         main.postDelayed({
             if (serial == speakSerial && ttsSpeaking) {
+                // TTS never said it finished: stop it so the microphone does not
+                // record the phone's own voice, then listen again.
+                tts.stop()
                 ttsSpeaking = false
                 resumeListening()
             }
