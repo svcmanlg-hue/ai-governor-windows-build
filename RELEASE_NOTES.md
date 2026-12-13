@@ -1,3 +1,21 @@
+# TechNote v0.9.0-assistant — 릴리스 노트 (요약)
+
+버전 `0.9.0-assistant` (versionCode 9) · 기준선 v0.8.0-localai `9a923361` 위
+전문: `dist/RELEASE_NOTES_v0.9.0-assistant.md`
+
+**말로 기억·할 일을 남기고, "오늘 할 일"로 지금 할 일 하나를 듣고, "완료"로 다음 하나를
+이어서 듣습니다. 카메라로 명판을 찍으면 오프라인 OCR → 5줄 보고서로 저장·낭독합니다.
+이 모든 판정은 0.5B 모델이 아니라 코드가 합니다(단위 테스트 19건).**
+
+- 새 명령: 기억해 / 기억 알려줘 / 기억 찾아줘 / 할 일 추가 / 오늘 할 일 / 완료 / 보고서 / 오늘 브리핑
+- DB 추가 없음: 기존 `assistant.db`(tasks·memories), `lifeos.db`(routines) 재사용
+- 다른 앱 복귀: 지속 알림 탭 → 음성 화면 복귀 + 자동 재청취(백그라운드 마이크는 없음 — 한계 명시)
+- 검증: 클린 assembleDebug · 132 tests 0 failures · lint 0 errors · APK 495,738,505 bytes ·
+  SHA-256 `68916ab3547fb3f5feb6127f80ee1ee5ca5d84d18918cb3e8c1ff64aab25d813` · INTERNET 0건
+- 실기기(S26) 항목은 UNVERIFIED
+
+---
+
 # TechNote v0.8.0-localai — 릴리스 노트
 
 버전 `0.8.0-localai` (versionCode 8) · 패키지 `com.technote.governor.step01`

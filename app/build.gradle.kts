@@ -162,8 +162,8 @@ android {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.8.0-localai"
+        versionCode = 9
+        versionName = "0.9.0-assistant"
 
         // v0.8 ships llama.cpp v1.1.1 built for arm64-v8a only (S26, S25,
         // LG VELVET are all 64-bit). Building 32-bit copies of ggml for a

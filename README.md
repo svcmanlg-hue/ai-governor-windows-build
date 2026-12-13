@@ -1,4 +1,29 @@
-# 통합 로컬 AI v0.8 — 진짜 온디바이스 한국어 LLM · 손 안 대는 연속 음성 · 큰 글씨 HUD
+# 통합 로컬 AI v0.9 — 말로 하는 기억·할 일·다음 행동 · 손 안 대는 복귀 · 현장 5줄 보고서
+
+`app-debug.apk` → 배포 자산 이름 **TechNote_S26_v0.9.0-assistant.apk** (45 MB 12조각 + APK_JOIN_README.txt)
+버전: `0.9.0-assistant` (versionCode 9) · 패키지: `com.technote.governor.step01`
+
+**v0.9.0-assistant (2026-12-13)** — v0.8(`9a923361`) 위에 올린 단일 기준선 빌드입니다.
+
+- **말로 하는 기억·할 일·다음 행동**: `기억해 …` / `기억 알려줘` / `기억 찾아줘 …` /
+  `할 일 추가 …` / `오늘 할 일`(미완료 중 **딱 1개**) / `완료`(방금 안내한 그 일만 완료 후 다음 1개) /
+  `오늘 브리핑`. 결과가 중요한 문장은 **모델이 아니라 코드**가 판정합니다(`VoiceAssistant`,
+  JVM 테스트 19건). DB는 새로 만들지 않고 기존 `assistant.db`·`lifeos.db`를 그대로 씁니다.
+- **현장 5줄 보고서 + 카메라**: 화면의 **"사진"** 버튼(또는 `카메라`) → 찍고 돌아오면 오프라인 한글
+  OCR → `[1.모델][2.에러/증상][3.예상원인][4.점검순서][5.조치메모]` 5줄로 정리해 저장하고 짧게 읽어 줍니다.
+- **다른 앱에서 손 없이 복귀**: 다른 앱으로 나가면 지속 알림 1개("탭하면 바로 듣기 시작합니다",
+  "다음 할 일" 버튼 포함). 탭하면 음성 화면이 앞으로 오면서 저절로 다시 듣습니다.
+  **한계(정직하게)**: Android 12+는 백그라운드 마이크를 막으므로 다른 앱 위에서 "피클 돌아가"를
+  **말로** 듣지는 못합니다(상시 마이크 없음). 복귀는 알림·앱 아이콘·설정 화면 경로입니다.
+- 검증: 클린 `assembleDebug` 성공 · 단위 테스트 **132개** 통과 · `lintDebug` **0 errors** ·
+  APK **495,738,505 bytes** · SHA-256 `68916ab3…` · `INTERNET` 권한 **0건** ·
+  debug 서명 동일(v0.2~v0.8, 덮어 설치 시 DB 유지). 실기기 항목은 **UNVERIFIED**.
+  자세한 내용은 `dist/RELEASE_NOTES_v0.9.0-assistant.md`와
+  `dist/BUILD_EVIDENCE_v0.9.0-assistant.txt`.
+
+---
+
+## (이전 기록) 통합 로컬 AI v0.8 — 진짜 온디바이스 한국어 LLM · 손 안 대는 연속 음성 · 큰 글씨 HUD
 
 `app-debug.apk` → 배포 자산 이름 **TechNote_DEVICE_TEST_LG_VELVET.apk** (또는 `TechNote_S26_v0.8.0-localai.apk`)
 버전: `0.8.0-localai` (versionCode 8) · 패키지: `com.technote.governor.step01`

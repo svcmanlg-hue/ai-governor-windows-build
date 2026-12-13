@@ -831,6 +831,21 @@ class MainActivity : AppCompatActivity() {
         stopped = false
         awaitingUserInput = false
 
+        // 0-0) v0.9: "음성 비서" / "피클 돌아가" — back to the hands-free screen.
+        if (VoiceAssistant.isVoiceScreenCommand(command)) {
+            evidence.record("ASSIST", command, "ALLOW", "", "음성 비서 화면으로 복귀 / source=$source")
+            refreshLogs()
+            present("음성 비서로 돌아갑니다", "말로만 쓰는 화면을 엽니다.", "음성 비서 화면을 엽니다.")
+            handler.postDelayed({
+                try {
+                    startActivity(Intent(this, SimpleVoiceActivity::class.java))
+                } catch (t: Throwable) {
+                    // the voice screen is the launcher activity; it is always there
+                }
+            }, 800)
+            return
+        }
+
         // 0) v0.4 accessibility control: read screen / press / scroll / back / home.
         val control = ControlCommandParser.parse(command)
         if (control != null) {

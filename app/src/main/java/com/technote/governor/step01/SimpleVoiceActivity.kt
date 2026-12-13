@@ -3,13 +3,15 @@ package com.technote.governor.step01
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.util.TypedValue
 import android.view.Gravity
@@ -22,6 +24,12 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -61,6 +69,15 @@ class SimpleVoiceActivity : AppCompatActivity() {
     private lateinit var llm: LocalLlm
     private lateinit var governor: GovernorEngine
     private lateinit var bluetooth: BluetoothAudioHelper
+    private lateinit var assistant: AssistantSession
+    private lateinit var notifier: AssistantNotifier
+
+    /** v0.9 offline Korean OCR for the camera button (bundled model, no INTERNET). */
+    private val ocrClient: TextRecognizer by lazy {
+        TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    }
+    private var cameraUri: Uri? = null
+    private var ocrBusy = false
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "voice-turn") }
@@ -76,6 +93,11 @@ class SimpleVoiceActivity : AppCompatActivity() {
     private var lastAnswer = ""
     private var pendingChoice: List<LaunchableApp>? = null
     private var pausedByActivity = true
+
+    /** v0.9: 촬영 → 복귀 → OCR → 5줄 보고서. The camera app is the one on the phone. */
+    private val takePictureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok -> onPhotoTaken(ok) }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -113,7 +135,8 @@ class SimpleVoiceActivity : AppCompatActivity() {
         governor = GovernorEngine(this)
         bluetooth = BluetoothAudioHelper(this)
         bluetooth.start()
-
+        assistant = AssistantSession(this)
+        notifier = AssistantNotifier(this)
         setState("준비 중", COLOR_IDLE)
         showAnswer("손대지 마세요. 말로만 쓰는 화면입니다.")
         hintText.text = "준비되면 저절로 듣기 시작합니다"
@@ -123,13 +146,24 @@ class SimpleVoiceActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pausedByActivity = false
-        if (booted && !ttsSpeaking) main.postDelayed({ beginListening() }, 400)
+        // Back in front: the ongoing "come back" notification has done its job.
+        notifier.hide()
+        if (booted && !ttsSpeaking && !ocrBusy) main.postDelayed({ beginListening() }, 400)
     }
 
     override fun onPause() {
         super.onPause()
         pausedByActivity = true
         pauseListening()
+        // v0.9: leaving for another app ("카카오톡 열어") leaves one notification
+        // whose tap brings this screen back and it starts listening again.
+        notifier.show()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        runIntentCommand()
     }
 
     override fun onDestroy() {
@@ -146,6 +180,12 @@ class SimpleVoiceActivity : AppCompatActivity() {
         }
         tts.shutdown()
         bluetooth.stopReceiver()
+        notifier.hide()  // no-op when the notification was never shown
+        try {
+            ocrClient.close()
+        } catch (t: Throwable) {
+            // client already closed
+        }
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
@@ -158,6 +198,13 @@ class SimpleVoiceActivity : AppCompatActivity() {
             !has(Manifest.permission.BLUETOOTH_CONNECT)
         ) {
             missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        // v0.9: the "come back from another app" notification needs this on 13+.
+        // It is optional: refusing it only takes the notification away.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !has(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (missing.isEmpty()) {
             startBoot()
@@ -216,6 +263,18 @@ class SimpleVoiceActivity : AppCompatActivity() {
         }
         speak("$hear $brain 말씀하세요.")
         if (!vosk.isReady()) retryVosk()
+        runIntentCommand()
+    }
+
+    /** A notification was tapped: come back and do the one thing it promised. */
+    private fun runIntentCommand() {
+        if (!booted) return  // onCreate with the extra runs it once engines are ready
+        val command = intent?.getStringExtra(AssistantNotifier.EXTRA_COMMAND) ?: return
+        intent?.removeExtra(AssistantNotifier.EXTRA_COMMAND)
+        when (command) {
+            AssistantNotifier.COMMAND_NEXT_TASK -> handleAssistant(AssistantCommand.NextTask)
+            else -> resumeListening()
+        }
     }
 
     private fun retryVosk() {
@@ -230,7 +289,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
     // ------------------------------------------------------------- listening
     private fun beginListening() {
         if (pausedByActivity || isFinishing || isDestroyed) return
-        if (!booted || ttsSpeaking) return
+        if (!booted || ttsSpeaking || ocrBusy) return
         // Never listen while the phone is still talking, or it hears itself.
         if (tts.isSpeaking) return
         if (!vosk.isReady()) {
@@ -282,6 +341,20 @@ class SimpleVoiceActivity : AppCompatActivity() {
             return
         }
 
+        if (LlmText.isStopCommand(heard)) {
+            stopEverything()
+            return
+        }
+
+        // v0.9: 기억 · 할 일 · 다음 행동 · 보고서는 코드가 정한다 (모델이 아니라).
+        // This runs before the app-choice prompt so "완료" is never read as an app name.
+        val assist = VoiceAssistant.parse(heard)
+        if (assist != null) {
+            pendingChoice = null
+            handleAssistant(assist)
+            return
+        }
+
         // A pending "1번/2번, 예/아니오" question owns this sentence.
         val choice = pendingChoice
         if (choice != null && !LlmText.isStopCommand(heard)) {
@@ -313,7 +386,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
                 else speak(lastAnswer)
             }
 
-            VoiceRouter.Route.CAMERA -> openCamera()
+            VoiceRouter.Route.CAMERA -> capturePhoto()
 
             VoiceRouter.Route.APP_LIST -> speak(governor.appIndexSummary())
 
@@ -321,6 +394,29 @@ class SimpleVoiceActivity : AppCompatActivity() {
 
             VoiceRouter.Route.QUESTION -> askLocalAi(heard)
         }
+    }
+
+    // ------------------------------------------------------ v0.9 assistant
+    /** 기억 · 할 일 · 다음 할 일 · 보고서: database work the model must not do. */
+    private fun handleAssistant(cmd: AssistantCommand) {
+        if (llmBusy) {
+            generationSerial++
+            llm.cancel()
+            llmBusy = false
+        }
+        setState("처리 중", COLOR_THINK)
+        val result = try {
+            assistant.handle(cmd)
+        } catch (t: Throwable) {
+            BrainResult(
+                "ASSIST_ERROR",
+                "처리하지 못했습니다",
+                "요청을 처리하지 못했습니다: ${t.javaClass.simpleName}\n\n다시 말해 주세요.",
+                "처리하지 못했습니다. 다시 말해 주세요."
+            )
+        }
+        lastAnswer = result.spoken
+        speak(result.spoken, result.body)
     }
 
     private fun askLocalAi(question: String) {
@@ -445,7 +541,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------ speak
-    private fun speak(text: String) {
+    private fun speak(text: String, display: String? = null) {
         val spoken = SubtitleHud.clean(text)
         if (spoken.isEmpty()) {
             resumeListening()
@@ -454,7 +550,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
         pauseListening()
         ttsSpeaking = true
         setState("말하는 중", COLOR_SPEAK)
-        showAnswer(spoken)
+        showAnswer(display ?: spoken)
         HudMirror.publish(this, "말하는 중", heardText.text.toString().removePrefix("들은 말 · "), spoken)
         val serial = ++speakSerial
         val useSco = bluetooth.isScoConnected()
@@ -483,14 +579,92 @@ class SimpleVoiceActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------ camera
-    private fun openCamera() {
-        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-        try {
-            startActivity(intent)
-            speak("카메라를 열었습니다. 사진은 화면을 눌러 찍어야 합니다.")
+    /** v0.9: 촬영 → 복귀 → OCR → 5줄 보고서 → assistant.db. */
+    private fun capturePhoto() {
+        val dir = File(cacheDir, "ocr").apply { mkdirs() }
+        val file = File(dir, "ocr_${System.currentTimeMillis()}.jpg")
+        val uri = try {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         } catch (t: Throwable) {
-            speak("카메라를 열지 못했습니다.")
+            null
         }
+        if (uri == null) {
+            speak(VoiceAssistant.cameraFailedSpeech())
+            return
+        }
+        cameraUri = uri
+        try {
+            takePictureLauncher.launch(uri)
+            showAnswer("카메라를 엽니다.\n명판이나 표시부를 찍고 확인을 누르면\n돌아와서 바로 5줄 보고서로 정리합니다.")
+            setState("카메라", COLOR_IDLE)
+        } catch (t: Throwable) {
+            speak(VoiceAssistant.cameraFailedSpeech())
+        }
+    }
+
+    private fun onPhotoTaken(ok: Boolean) {
+        val uri = cameraUri
+        if (!ok || uri == null) {
+            speak(VoiceAssistant.cameraCancelledSpeech())
+            return
+        }
+        readPhoto(uri)
+    }
+
+    private fun readPhoto(uri: Uri) {
+        ocrBusy = true
+        setState("글자 읽는 중", COLOR_THINK)
+        showAnswer("사진에서 글자를 읽고 있습니다.\n기기 안에서만 처리하며 인터넷은 쓰지 않습니다.")
+        worker.execute {
+            val bitmap = decodeBitmap(uri)
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                if (bitmap == null) {
+                    ocrBusy = false
+                    speak("사진을 열지 못했습니다. 다시 찍어 주세요.")
+                    return@post
+                }
+                runOcr(bitmap)
+            }
+        }
+    }
+
+    private fun runOcr(bitmap: Bitmap) {
+        try {
+            ocrClient.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { result -> onOcrText(result.text) }
+                .addOnFailureListener { e -> onOcrFailed(e) }
+        } catch (t: Throwable) {
+            onOcrFailed(t)
+        }
+    }
+
+    private fun onOcrText(text: String) {
+        ocrBusy = false
+        val result = assistant.onCameraText(text)
+        lastAnswer = result.spoken
+        speak(result.spoken, result.body)
+    }
+
+    private fun onOcrFailed(e: Throwable) {
+        ocrBusy = false
+        val detail = "${e.javaClass.simpleName} ${e.message ?: ""}".trim()
+        speak(
+            "글자 인식에 실패했습니다.",
+            "글자 인식 실패\n\n$detail\n\n다시 찍으려면 화면의 사진을 누르세요."
+        )
+    }
+
+    private fun decodeBitmap(uri: Uri): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / sample > 2000) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    } catch (t: Throwable) {
+        null
     }
 
     // ------------------------------------------------------------------- hud
@@ -609,14 +783,14 @@ class SimpleVoiceActivity : AppCompatActivity() {
         }
 
         cameraButton = Button(this).apply {
-            text = "카메라"
+            text = "사진"
             textSize = 22f
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
                 setColor(Color.parseColor("#37474F"))
             }
-            setOnClickListener { openCamera() }
+            setOnClickListener { capturePhoto() }
         }
 
         val buttonRow = LinearLayout(this).apply {
