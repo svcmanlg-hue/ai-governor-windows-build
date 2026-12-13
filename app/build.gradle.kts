@@ -162,8 +162,8 @@ android {
         applicationId = "com.technote.governor.step01"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.9.0-assistant"
+        versionCode = 10
+        versionName = "1.0.0-integrated"
 
         // v0.8 ships llama.cpp v1.1.1 built for arm64-v8a only (S26, S25,
         // LG VELVET are all 64-bit). Building 32-bit copies of ggml for a
@@ -248,6 +248,12 @@ dependencies {
     // models as APK assets (verified inside text-recognition-korean-16.0.1.aar),
     // so it works with no network and needs no INTERNET permission.
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    // v1.0 offline Latin/English OCR. Also a bundled artifact: its assets carry
+    // Latn_ctc (verified inside text-recognition-16.0.1.aar), so an English or
+    // European document is read on the phone with no model download. The Korean
+    // model already reads Latin letters; running both and merging (OcrMerge)
+    // is what makes a foreign document readable.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
     // v0.7 fully on-device Korean speech recognition. vosk-android carries

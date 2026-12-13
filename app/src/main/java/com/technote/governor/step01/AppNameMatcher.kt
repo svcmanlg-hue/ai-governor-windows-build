@@ -212,6 +212,43 @@ object AppNameMatcher {
         "네이버" to listOf("네이버", "naver"),
         "트위터" to listOf("twitter"),
         "멜론" to listOf("멜론", "melon"),
-        "지니" to listOf("지니뮤직", "genie")
+        "지니" to listOf("지니뮤직", "genie"),
+
+        // ------------------------------------------------ v1.0: apps on the S26
+        // The person names these apps in Korean; the labels are English or
+        // vendor-specific, so each spoken name is mapped to the letters that the
+        // real label/package contains. Matching stays substring-based, so an app
+        // that is not installed simply finds nothing (the answer says so).
+        "삼성노트" to listOf("삼성노트", "samsungnotes", "notes"),
+        "노트" to listOf("노트", "samsungnotes", "notes"),
+        "s노트" to listOf("samsungnotes"),
+        "파파고" to listOf("파파고", "papago"),
+        "구글번역" to listOf("번역", "translate"),
+        "번역" to listOf("번역", "papago", "translate"),
+        "번역기" to listOf("번역", "papago", "translate"),
+        "하이로키드" to listOf("hirokid", "rokid"),
+        "로키드" to listOf("rokid"),
+        "로키드맥스" to listOf("rokid"),
+        "이븐" to listOf("even", "이븐"),
+        "이븐지원" to listOf("even"),
+        "글라스" to listOf("글라스", "glasses"),
+        "안경" to listOf("글라스", "glasses", "rokid", "even"),
+        "브이380" to listOf("v380"),
+        "브이쓰리팔공" to listOf("v380"),
+        "cctv" to listOf("v380"),
+        "에스제이캠" to listOf("sjcam"),
+        "액션캠" to listOf("sjcam", "aochuan"),
+        "아오추안" to listOf("aochuan"),
+        "짐벌" to listOf("aochuan"),
+        "내파일" to listOf("내파일", "myfiles", "files"),
+        "파일" to listOf("내파일", "myfiles", "files", "documentsui"),
+        "파일스" to listOf("files", "documentsui"),
+        "캘린더" to listOf("캘린더", "calendar"),
+        "달력" to listOf("캘린더", "calendar"),
+        "카카오톡" to listOf("카카오톡", "kakaotalk"),
+        "명함" to listOf("명함", "businesscard"),
+        "계산기" to listOf("계산기", "calculator"),
+        "시계" to listOf("시계", "clock"),
+        "설정" to listOf("설정", "settings")
     )
 }

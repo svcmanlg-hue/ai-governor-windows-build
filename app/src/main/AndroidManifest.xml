@@ -95,6 +95,17 @@
             <data android:scheme="https" />
        </intent>
 
+        <!-- v1.0: "노트에 저장" hands text to a note app (ACTION_SEND text/plain,
+             or the note API); "파파고로 보내" hands it to a translate app. -->
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="com.google.android.gms.actions.CREATE_NOTE" />
+            <data android:mimeType="text/plain" />
+        </intent>
+
         <!-- Everyday apps the allowlist resolves against (system + OEM variants). -->
         <package android:name="com.android.settings" />
         <package android:name="com.android.deskclock" />
@@ -119,6 +130,15 @@
         <package android:name="com.sec.android.app.popupcalculator" />
         <package android:name="com.google.android.keep" />
         <package android:name="com.samsung.android.app.notes" />
+
+        <!-- v1.0: the S26 apps the user named. The app index is built from
+             PackageManager at run time; these entries make the three packages we
+             start by name (노트 · 번역) visible on Android 11+ as well. -->
+        <package android:name="com.naver.labs.translator" />
+        <package android:name="com.google.android.apps.translate" />
+        <package android:name="com.sec.android.app.myfiles" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.kakao.talk" />
         <package android:name="com.android.chrome" />
         <package android:name="com.sec.android.app.sbrowser" />
 

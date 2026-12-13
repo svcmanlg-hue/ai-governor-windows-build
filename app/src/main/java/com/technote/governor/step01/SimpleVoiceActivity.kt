@@ -29,6 +29,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -71,13 +72,28 @@ class SimpleVoiceActivity : AppCompatActivity() {
     private lateinit var bluetooth: BluetoothAudioHelper
     private lateinit var assistant: AssistantSession
     private lateinit var notifier: AssistantNotifier
+    private lateinit var noteBridge: NoteBridge
+    private lateinit var translateSender: TranslateSender
+    private lateinit var glasses: GlassesBridge
 
-    /** v0.9 offline Korean OCR for the camera button (bundled model, no INTERNET). */
-    private val ocrClient: TextRecognizer by lazy {
-        TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-    }
+    /**
+     * v1.0 offline OCR: the Korean recogniser reads Korean + Latin letters, the
+     * Latin recogniser reads an English/European page better. Both bundled
+     * models stay inside the APK, so nothing is downloaded.
+     *
+     * v0.9 used a lazy TextRecognizer field, which meant onDestroy created the
+     * ML Kit client even in a session that never took a photo; here the clients
+     * are created on the first photo only and closed only if they exist.
+     */
+    private var koreanOcr: TextRecognizer? = null
+    private var latinOcr: TextRecognizer? = null
     private var cameraUri: Uri? = null
     private var ocrBusy = false
+
+    /** v1.0 glasses: the pages last published and which one is being shown. */
+    private var glassesPages: List<GlassesPage> = emptyList()
+    private var glassesPageIndex = 0
+    private val pageQueue = ArrayDeque<String>()
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "voice-turn") }
@@ -137,6 +153,9 @@ class SimpleVoiceActivity : AppCompatActivity() {
         bluetooth.start()
         assistant = AssistantSession(this)
         notifier = AssistantNotifier(this)
+        noteBridge = NoteBridge(this)
+        translateSender = TranslateSender(this)
+        glasses = GlassesBridge(this)
         setState("준비 중", COLOR_IDLE)
         showAnswer("손대지 마세요. 말로만 쓰는 화면입니다.")
         hintText.text = "준비되면 저절로 듣기 시작합니다"
@@ -181,11 +200,13 @@ class SimpleVoiceActivity : AppCompatActivity() {
         tts.shutdown()
         bluetooth.stopReceiver()
         notifier.hide()  // no-op when the notification was never shown
-        try {
-            ocrClient.close()
-        } catch (t: Throwable) {
-            // client already closed
-        }
+        glasses.hide()
+        // Only close what was actually created (v0.9 created the OCR client here
+        // even when no photo was ever taken).
+        koreanOcr?.close()
+        latinOcr?.close()
+        koreanOcr = null
+        latinOcr = null
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
@@ -346,6 +367,22 @@ class SimpleVoiceActivity : AppCompatActivity() {
             return
         }
 
+        // v1.0: 안경 모드 · 노트로 넘기기 · 번역 앱으로 넘기기는 코드가 정한다.
+        // These run before the assistant grammar so "노트에 저장" is a note, and
+        // before the app router so "번역 앱 열어" is not a random app search.
+        GlassesFormatter.modeCommand(heard)?.let {
+            handleGlassesMode(it)
+            return
+        }
+        NoteCommandParser.parse(heard)?.let {
+            handleNote(it)
+            return
+        }
+        TranslateCommandParser.parse(heard)?.let {
+            handleTranslate(it)
+            return
+        }
+
         // v0.9: 기억 · 할 일 · 다음 행동 · 보고서는 코드가 정한다 (모델이 아니라).
         // This runs before the app-choice prompt so "완료" is never read as an app name.
         val assist = VoiceAssistant.parse(heard)
@@ -394,6 +431,71 @@ class SimpleVoiceActivity : AppCompatActivity() {
 
             VoiceRouter.Route.QUESTION -> askLocalAi(heard)
         }
+    }
+
+    // ------------------------------------------------------ v1.0 note & apps
+    /** "안경 모드 켜/꺼/안경 모드" — the subtitle mirror toggle. */
+    private fun handleGlassesMode(cmd: GlassesModeCommand) {
+        when (cmd) {
+            GlassesModeCommand.ON -> {
+                glasses.setEnabled(true)
+                speak(GlassesFormatter.modeOnSpeech())
+            }
+
+            GlassesModeCommand.OFF -> {
+                glasses.setEnabled(false)
+                speak(GlassesFormatter.modeOffSpeech())
+            }
+
+            GlassesModeCommand.STATUS -> {
+                if (!glasses.isEnabled()) {
+                    glasses.setEnabled(true)
+                    speak(GlassesFormatter.modeOnSpeech())
+                } else {
+                    speak(GlassesFormatter.modeStateSpeech(true))
+                }
+            }
+        }
+    }
+
+    /** "노트에 저장" — keep it in assistant.db, then hand it to Samsung Notes. */
+    private fun handleNote(cmd: NoteCommand.Save) {
+        val body = NoteText.bodyFor(cmd.content, lastAnswer, assistant.lastReport?.text.orEmpty())
+        if (body.isBlank()) {
+            speak(NoteText.askSpeech())
+            return
+        }
+        if (llmBusy) {
+            generationSerial++
+            llm.cancel()
+            llmBusy = false
+        }
+        assistant.storeNote(body)
+        setState("노트로 보내는 중", COLOR_THINK)
+        val target = noteBridge.send(body)
+        val speech = when (target) {
+            NoteTarget.SAMSUNG_NOTES -> NoteText.sentToSamsungNotesSpeech(body)
+            NoteTarget.NOTE_APP -> NoteText.sentToNoteAppSpeech(body)
+            NoteTarget.SHARE_SHEET -> NoteText.sentToShareSheetSpeech(body)
+            NoteTarget.FAIL -> NoteText.failedSpeech()
+        }
+        // The body stays on screen (and spoken) so nothing is lost if the notes
+        // app cannot open.
+        speak(speech, body)
+    }
+
+    /** "파파고로 보내" — hand the camera's text to the translate app. */
+    private fun handleTranslate(cmd: TranslateCommand.Send) {
+        val text = cmd.content.ifBlank { assistant.lastOcrText.trim() }
+        val used = translateSender.send(cmd.app, text)
+        if (used == null) {
+            speak(TranslateCommandParser.missingSpeech())
+            return
+        }
+        speak(
+            TranslateCommandParser.sentSpeech(used, text.isNotBlank()),
+            if (text.isNotBlank()) text else null
+        )
     }
 
     // ------------------------------------------------------ v0.9 assistant
@@ -534,6 +636,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
         speakSerial++
         ttsSpeaking = false
         tts.stop()
+        pageQueue.clear()
         pauseListening()
         llmBusy = false
         setState("멈춤", COLOR_STOP)
@@ -552,11 +655,30 @@ class SimpleVoiceActivity : AppCompatActivity() {
         setState("말하는 중", COLOR_SPEAK)
         showAnswer(display ?: spoken)
         HudMirror.publish(this, "말하는 중", heardText.text.toString().removePrefix("들은 말 · "), spoken)
+
+        // v1.0: 안경 모드면 같은 대답을 18자·3줄 자막으로도 내보내고, 페이지가
+        // 여럿이면 세 줄씩 차례로 읽는다(화면과 안경이 같은 순서).
+        glassesPages = if (glasses.isEnabled()) GlassesFormatter.pages(spoken) else emptyList()
+        glassesPageIndex = 0
+        pageQueue.clear()
+        if (glassesPages.isNotEmpty()) {
+            glasses.publish("말하는 중", spoken)
+            if (glassesPages.size > 1) {
+                glassesPages.drop(1).forEach { page -> pageQueue.addLast(page.lines.joinToString(" ")) }
+            }
+        }
+
+        val first = if (glassesPages.size > 1) glassesPages.first().lines.joinToString(" ") else spoken
         val serial = ++speakSerial
         val useSco = bluetooth.isScoConnected()
-        tts.speak(spoken, useSco)
+        tts.speak(first, useSco)
         // Watchdog: if the TTS engine never reports "done" (no voice, killed),
         // listening must still come back by itself.
+        scheduleTtsWatchdog(serial, first)
+    }
+
+    /** The TTS fallback timer, shared by the first page and the pages after it. */
+    private fun scheduleTtsWatchdog(serial: Int, spoken: String) {
         val estimated = (1_500 + spoken.length * 180L).coerceAtMost(20_000L)
         main.postDelayed({
             if (serial == speakSerial && ttsSpeaking) {
@@ -564,6 +686,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
                 // record the phone's own voice, then listen again.
                 tts.stop()
                 ttsSpeaking = false
+                pageQueue.clear()
                 resumeListening()
             }
         }, estimated)
@@ -572,6 +695,17 @@ class SimpleVoiceActivity : AppCompatActivity() {
     private fun onTtsFinished() {
         if (!ttsSpeaking) {
             if (booted) resumeListening()
+            return
+        }
+        // More subtitle pages to read: keep the same turn going, no listening in
+        // between, and move the glasses/notification to the next page.
+        val next = pageQueue.removeFirstOrNull()
+        if (next != null) {
+            glassesPageIndex++
+            if (glassesPages.isNotEmpty()) glasses.publishPage("말하는 중", glassesPages, glassesPageIndex)
+            val serial = ++speakSerial
+            tts.speak(next, bluetooth.isScoConnected())
+            scheduleTtsWatchdog(serial, next)
             return
         }
         ttsSpeaking = false
@@ -595,7 +729,7 @@ class SimpleVoiceActivity : AppCompatActivity() {
         cameraUri = uri
         try {
             takePictureLauncher.launch(uri)
-            showAnswer("카메라를 엽니다.\n명판이나 표시부를 찍고 확인을 누르면\n돌아와서 바로 5줄 보고서로 정리합니다.")
+            showAnswer("카메라를 엽니다.\n명판이나 안내문을 찍고 확인을 누르면\n돌아와서 한글과 영어를 함께 읽습니다.")
             setState("카메라", COLOR_IDLE)
         } catch (t: Throwable) {
             speak(VoiceAssistant.cameraFailedSpeech())
@@ -630,20 +764,108 @@ class SimpleVoiceActivity : AppCompatActivity() {
     }
 
     private fun runOcr(bitmap: Bitmap) {
+        val input = InputImage.fromBitmap(bitmap, 0)
         try {
-            ocrClient.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { result -> onOcrText(result.text) }
+            koreanRecognizer().process(input)
+                .addOnSuccessListener { korean -> readLatinToo(input, korean.text) }
                 .addOnFailureListener { e -> onOcrFailed(e) }
         } catch (t: Throwable) {
             onOcrFailed(t)
         }
     }
 
-    private fun onOcrText(text: String) {
-        ocrBusy = false
-        val result = assistant.onCameraText(text)
-        lastAnswer = result.spoken
-        speak(result.spoken, result.body)
+    private fun koreanRecognizer(): TextRecognizer =
+        koreanOcr ?: TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+            .also { koreanOcr = it }
+
+    private fun latinRecognizer(): TextRecognizer =
+        latinOcr ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            .also { latinOcr = it }
+
+    /** v1.0: the same photo also goes through the Latin model, then both merge. */
+    private fun readLatinToo(input: InputImage, koreanText: String) {
+        try {
+            latinRecognizer().process(input)
+                .addOnSuccessListener { latin -> onOcrTexts(koreanText, latin.text) }
+                .addOnFailureListener { onOcrTexts(koreanText, "") }
+        } catch (t: Throwable) {
+            onOcrTexts(koreanText, "")
+        }
+    }
+
+    /**
+     * v1.0: 한글 + 영문 OCR 결과를 합친 뒤, 명판이면 5줄 보고서, 일반 문서면
+     * 폰 안 AI의 쉬운 한글 3줄 정리로 간다.
+     */
+    private fun onOcrTexts(koreanText: String, latinText: String) {
+        val merged = OcrMerge.merge(koreanText, latinText)
+        if (merged.isEmpty) {
+            ocrBusy = false
+            speak(DocumentReader.emptySpeech())
+            return
+        }
+        when (DocumentReader.classify(merged.text)) {
+            DocumentKind.FIELD_NAMEPLATE -> {
+                ocrBusy = false
+                val result = assistant.onCameraText(merged.text)
+                lastAnswer = result.spoken
+                speak(result.spoken, result.body)
+            }
+
+            DocumentKind.DOCUMENT -> summarizeDocument(merged.text)
+        }
+    }
+
+    /** 일반/외국어 문서: 온디바이스 0.5B가 쉬운 한국어 3줄로 정리한다. */
+    private fun summarizeDocument(text: String) {
+        assistant.rememberOcrText(text)
+        setState("문서 정리 중", COLOR_THINK)
+        showAnswer(
+            "사진에서 글자를 읽었습니다.\n쉬운 말 세 줄로 정리합니다.\n기기 안에서만 처리하며 인터넷은 쓰지 않습니다."
+        )
+        if (!llm.isReady()) {
+            ocrBusy = false
+            val lines = DocumentReader.fallbackSummary(text)
+            if (lines.isEmpty()) {
+                speak(DocumentReader.emptySpeech())
+                return
+            }
+            assistant.storeSummary(text, lines)
+            lastAnswer = DocumentReader.summarySpeech(lines)
+            speak(
+                DocumentReader.fallbackSpeech(lines),
+                DocumentReader.body(text, lines, DocumentKind.DOCUMENT, fromModel = false)
+            )
+            return
+        }
+        if (llmBusy) {
+            generationSerial++
+            llm.cancel()
+        }
+        llmBusy = true
+        val serial = ++generationSerial
+        worker.execute {
+            val raw = llm.summarizeDocument(text)
+            main.post {
+                if (serial != generationSerial) return@post
+                llmBusy = false
+                ocrBusy = false
+                var lines = DocumentReader.normalizeSummary(raw)
+                val fromModel = lines.isNotEmpty()
+                if (!fromModel) lines = DocumentReader.fallbackSummary(text)
+                if (lines.isEmpty()) {
+                    speak(DocumentReader.emptySpeech())
+                    return@post
+                }
+                assistant.storeSummary(text, lines)
+                lastAnswer = DocumentReader.summarySpeech(lines)
+                speak(
+                    if (fromModel) DocumentReader.summarySpeech(lines)
+                    else DocumentReader.fallbackSpeech(lines),
+                    DocumentReader.body(text, lines, DocumentKind.DOCUMENT, fromModel)
+                )
+            }
+        }
     }
 
     private fun onOcrFailed(e: Throwable) {

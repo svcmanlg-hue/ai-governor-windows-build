@@ -1,4 +1,35 @@
-# 통합 로컬 AI v0.9 — 말로 하는 기억·할 일·다음 행동 · 손 안 대는 복귀 · 현장 5줄 보고서
+# 통합 로컬 AI v1.0 — 삼성 노트로 넘기기 · 한글+영문 OCR · 쉬운 3줄 정리 · 번역 앱 연결 · 안경 자막
+
+`app-debug.apk` → 배포 자산 이름 **TechNote_S26_v1.0.0-integrated.apk** (45 MB 분할 조각 + APK_JOIN_README.txt)
+버전: `1.0.0-integrated` (versionCode 10) · 패키지: `com.technote.governor.step01`
+
+**v1.0.0-integrated (2026-12-13)** — v0.9(`a2f2bc4`) 위에 올린 단일 기준선 빌드입니다.
+
+- **삼성 노트로 바로 넘기기**: `노트 저장 [내용]` · `삼성 노트 정리` · `노트에 저장` · `노트로 보내`.
+  내용을 말하지 않으면 **방금 만든 5줄 보고서 / 번역 / 요약 / 마지막 대답**을 그대로 넘깁니다.
+  `assistant.db`(종류 `노트`)에 먼저 남기고 → 삼성 노트 `ACTION_SEND` → 없으면 노트 API →
+  없으면 공유 시트. 저장 버튼은 삼성 노트 화면에서 마무리합니다(안드로이드 제약, 실기기 **UNVERIFIED**).
+- **카메라: 한글 + 영문 OCR**: 같은 사진을 한글 인식기와 라틴 인식기로 두 번 읽어 합칩니다
+  (`OcrMerge`). 모델은 둘 다 APK 안에 있어 다운로드가 없습니다.
+- **명판이면 5줄 보고서, 문서면 쉬운 3줄**: 분류는 코드가 합니다(`DocumentReader`).
+  일반·외국어 문서는 폰 안 0.5B 모델이 **쉬운 한국어 3줄**로 정리해 큰 글씨로 띄우고 읽어 줍니다.
+  모델이 없으면 지어내지 않고 읽은 글 그대로 보여 줍니다.
+- **번역 앱 연결**: `번역 앱 열어` · `파파고로 보내` · `구글 번역으로 보내` → 읽은 글자를
+  파파고(`com.naver.labs.translator`) 또는 구글 번역(`com.google.android.apps.translate`)으로 넘깁니다.
+- **안경 자막**: `안경 모드 켜/꺼`로 토글. 대답을 **한 줄 18자 안팎 · 최대 3줄**로 잘라 자막 알림
+  (`안경 자막 1/3`)으로 보내고, 긴 답은 3줄씩 차례로 표시·낭독합니다(`GlassesFormatter`).
+  실제 Rokid/Even 하드웨어 표시는 **UNVERIFIED**입니다.
+- **앱 라우터 보강**: 삼성 노트·파파고·번역·하이 로키드·로키드·이븐·글라스·안경·브이380·에스제이캠·
+  아오추안·내 파일·파일스·캘린더·카카오톡 등을 한국어 별칭으로 엽니다. 금융 앱 차단은 그대로입니다.
+- 검증: 클린 `assembleDebug` 2회(바이트 동일) · 단위 테스트 **155개** 통과(신규 `IntegratedV100Test` 23) ·
+  `lintDebug` **0 errors** · APK **495,780,099 bytes** · SHA-256 `38e9c9a9…1684` · `INTERNET` 권한 **0건** ·
+  debug 서명 동일(v0.2~v0.9, 덮어 설치 시 DB 유지). 실기기 항목은 **UNVERIFIED**.
+  자세한 내용은 `dist/RELEASE_NOTES_v1.0.0-integrated.md`와
+  `dist/BUILD_EVIDENCE_v1.0.0-integrated.txt`.
+
+---
+
+## (이전 기록) 통합 로컬 AI v0.9 — 말로 하는 기억·할 일·다음 행동 · 손 안 대는 복귀 · 현장 5줄 보고서
 
 `app-debug.apk` → 배포 자산 이름 **TechNote_S26_v0.9.0-assistant.apk** (45 MB 12조각 + APK_JOIN_README.txt)
 버전: `0.9.0-assistant` (versionCode 9) · 패키지: `com.technote.governor.step01`
@@ -239,6 +270,13 @@ v0.5(`0.5.0-hwcheck`, `29dd44a`)와 **같은 저장소·같은 단일 기준선*
 기억해 3층 건물 관리비 12월 20일 납부 / 기억 찾아줘 관리비 / 기억 목록
 오늘 요약 / 도움말
 
+[노트 · 번역 · 안경 — v1.0]
+노트 저장 관리비 12월 20일 납부 / 삼성 노트 정리 / 노트에 저장 / 노트로 보내
+(사진으로 만든 5줄 보고서 뒤에 "노트에 저장" 한 마디면 그 보고서가 노트로 갑니다)
+번역 앱 열어 / 파파고로 보내 / 구글 번역으로 보내
+안경 모드 켜 / 안경 모드 꺼 / 안경 모드
+하이 로키드 열어 / 이븐 열어 / 글라스 열어 / 파파고 열어 / 삼성 노트 열어 / 내 파일 열어
+
 [앱 실행 — 금융 앱 제외]
 유튜브 켜줘 / 카톡 열어줘 / 네이버 지도 실행 / 설정 열어 / 알람 보여줘
 ```
@@ -250,7 +288,7 @@ export JAVA_HOME=/workspace/.toolchain/jdk-17.0.21.1+2
 export GRADLE_USER_HOME=/workspace/.toolchain/gradle-home
 ./gradlew clean assembleDebug        # APK: app/build/outputs/apk/debug/app-debug.apk
 ./gradlew lintDebug                  # 0 errors
-./gradlew testDebugUnitTest          # v0.6 JUnit 59건 (기존 28 + LifeOsUnitTest 31)
+./gradlew testDebugUnitTest          # v1.0 JUnit 155건 (신규 IntegratedV100Test 23 포함)
 
 # 순수 로직 JVM 검증 (APK에 들어가는 같은 코드) — 215건
 java -cp <kotlin-compiler-embeddable.jar>:<kotlin-stdlib.jar>:<trove4j.jar>:<annotations.jar> \
@@ -348,7 +386,7 @@ CI: `.github/workflows/android-build.yml`은 연결된 GitHub App에 `workflows`
 ```
 ./gradlew clean assembleDebug     # unpackVoskModel → assets/vosk-ko → APK
 ./gradlew lintDebug               # 0 errors
-./gradlew testDebugUnitTest       # VoiceOsUnitTest 포함
+./gradlew testDebugUnitTest       # 단위 테스트 전체
 ```
 APK는 약 136 MB 입니다(모델 264 MB를 deflate 한 자산 + arm64/armeabi-v7a libvosk·JNA).
 이 환경의 GitHub 업로드 한도(1회 약 50 MB) 때문에 릴리스 자산은 4조각 + `APK_JOIN_README.txt`로

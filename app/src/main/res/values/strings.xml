@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">통합 로컬 AI v0.9</string>
+    <string name="app_name">통합 로컬 AI v1.0</string>
     <string name="app_name_simple">테크노트 음성 비서</string>
     <string name="accessibility_service_label">통합 로컬 AI 화면 읽기</string>
     <string name="accessibility_service_summary">말로 시키면 지금 화면의 글자를 읽어 주고, 버튼 누르기·스크롤·뒤로·홈을 대신합니다.</string>

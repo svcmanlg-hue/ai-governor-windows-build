@@ -299,6 +299,11 @@ class AssistantSession(context: Context) {
         )
     }
 
+    /** v1.0: the camera text is kept for a later "파파고로 보내" / "노트에 저장". */
+    fun rememberOcrText(ocrText: String) {
+        lastOcrText = OcrText.forMemory(ocrText)
+    }
+
     /** Camera path: Korean OCR text in, saved 5-line report out. */
     fun onCameraText(ocrText: String): BrainResult {
         val cleaned = OcrText.forMemory(ocrText)
@@ -352,6 +357,51 @@ class AssistantSession(context: Context) {
         log("ASSIST", "오늘 브리핑", "ALLOW", "routines ${life.routineCount()}")
         return result
     }
+
+    // --------------------------------------------------- v1.0 note & document
+    /**
+     * "노트에 저장" — the text is first kept in assistant.db (kind 노트) so it is
+     * not lost if the notes app is closed, then the caller hands it over.
+     * Returns the memory id, or null when the row could not be written.
+     */
+    fun storeNote(contentRaw: String): Long? {
+        val content = contentRaw.trim()
+        if (content.isEmpty()) return null
+        val id = brain.addMemoryText(content, "노트")
+        log(
+            "NOTE",
+            "노트에 저장",
+            if (id == null) "FAIL" else "ALLOW",
+            if (id == null) "memory insert failed" else "memory id=$id · " + OcrText.forMemory(content, 60)
+        )
+        return id
+    }
+
+    /**
+     * Camera document path: the three easy-Korean lines are saved in assistant.db
+     * (kind 문서요약) next to the original reading, so "기억 찾아줘" finds them.
+     */
+    fun storeSummary(source: String, lines: List<String>): Long? {
+        val body = lines.joinToString("\n").trim()
+        if (body.isEmpty()) return null
+        val text = buildString {
+            append("문서요약 ").append(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA)
+                .format(java.util.Date()))
+            append("\n").append(body)
+            append("\n— 사진에서 읽은 글자 ").append(source.length).append("자")
+        }
+        val id = brain.addMemoryText(text, "문서요약")
+        log(
+            "DOC",
+            "문서 3줄 정리 저장",
+            if (id == null) "FAIL" else "ALLOW",
+            "memory id=$id · 줄 ${lines.size} · 원문 ${source.length}자"
+        )
+        return id
+    }
+
+    /** For the diagnostics screen and the report: how many memories of a kind. */
+    fun noteCount(): Int = brain.memoryCount()
 
     // --------------------------------------------------------------- helpers
     private fun log(stage: String, command: String, decision: String, result: String) {

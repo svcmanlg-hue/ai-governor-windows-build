@@ -119,17 +119,51 @@ class LocalLlm(context: Context) {
             return ""
         }
         val prompt = LlmText.buildPrompt(question, now = java.util.Date())
+        val raw = generateRaw(h, prompt, MAX_NEW_TOKENS, TEMPERATURE) ?: return ""
+        val cleaned = LlmText.clean(raw)
+        if (cleaned.isBlank()) {
+            statusText = if (cancelled) "멈췄습니다" else "로컬 AI가 빈 답을 냈습니다"
+        }
+        return cleaned
+    }
+
+    /**
+     * v1.0.0-integrated — the camera document path.
+     *
+     * The OCR text is turned into three easy Korean sentences by the same
+     * on-device model, with the summarising persona from [DocumentReader]; a
+     * summary needs more room than a spoken answer, so its own token budget and
+     * a lower temperature are used. Blocking (call it on a worker thread).
+     * Returns "" when the model is not ready or produced nothing.
+     */
+    fun summarizeDocument(text: String): String {
+        val h = handle
+        if (status != LlmStatus.READY || h == 0L) {
+            if (status != LlmStatus.FAILED) statusText = "로컬 AI가 아직 준비되지 않았습니다"
+            return ""
+        }
+        val prompt = DocumentReader.summaryPrompt(text, java.util.Date())
+        val raw = generateRaw(h, prompt, MAX_NEW_TOKENS_SUMMARY, SUMMARY_TEMPERATURE) ?: return ""
+        val cleaned = LlmText.clean(raw, maxSentences = 6, maxChars = 400)
+        if (cleaned.isBlank()) {
+            statusText = if (cancelled) "멈췄습니다" else "로컬 AI가 빈 답을 냈습니다"
+        }
+        return cleaned
+    }
+
+    /** Shared native generation with measured statistics. null = hard failure. */
+    private fun generateRaw(handle: Long, prompt: String, maxTokens: Int, temperature: Float): String? {
         cancelled = false
         val started = System.currentTimeMillis()
         val raw = try {
-            nativeGenerate(h, prompt, MAX_NEW_TOKENS, TEMPERATURE, TOP_P, TOP_K)
+            nativeGenerate(handle, prompt, maxTokens, temperature, TOP_P, TOP_K)
         } catch (t: Throwable) {
             statusText = "로컬 AI 실행 오류: ${t.javaClass.simpleName}"
             Log.w(TAG, statusText, t)
-            return ""
+            return null
         }
         val elapsed = System.currentTimeMillis() - started
-        val stats = nativeStats(h)
+        val stats = nativeStats(handle)
         lastStats = if (stats.size >= 5) {
             val genTokens = stats[1]
             val genMs = stats[4]
@@ -139,11 +173,7 @@ class LocalLlm(context: Context) {
         } else {
             "전체 ${elapsed}ms"
         }
-        val cleaned = LlmText.clean(raw)
-        if (cleaned.isBlank()) {
-            statusText = if (cancelled) "멈췄습니다" else "로컬 AI가 빈 답을 냈습니다"
-        }
-        return cleaned
+        return raw
     }
 
     /** STOP: aborts the token loop in native code. */
@@ -236,7 +266,10 @@ class LocalLlm(context: Context) {
         private const val TAG = "LocalLlm"
         const val CONTEXT_TOKENS = 2048
         const val MAX_NEW_TOKENS = 80
+        /** v1.0: a three-line easy-Korean document summary needs more room. */
+        const val MAX_NEW_TOKENS_SUMMARY = 160
         private const val TEMPERATURE = 0.4f
+        private const val SUMMARY_TEMPERATURE = 0.2f
         private const val TOP_P = 0.9f
         private const val TOP_K = 40
     }
